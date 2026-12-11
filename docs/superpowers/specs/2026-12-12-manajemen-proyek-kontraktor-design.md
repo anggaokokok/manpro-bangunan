@@ -4,7 +4,8 @@
 |---|---|
 | Status | Disetujui user — blueprint terkunci |
 | Tanggal | 12 Desember 2026 |
-| Versi dokumen | 1.0 |
+| Amandemen terakhir | 12 Desember 2026 — jawaban builder check: foto before hanya pada entry pertama & material kritis pada master material (§14.1) |
+| Versi dokumen | 1.1 |
 | Bahasa dokumen | Indonesia |
 | Pembaca utama | Builder / implementor dan reviewer |
 | Sifat dokumen | Spesifikasi desain tingkat sistem, bukan DDL dan bukan kode aplikasi |
@@ -99,7 +100,7 @@ Anti-goals adalah kondisi yang **menandai kegagalan** aplikasi, sekalipun fitur 
 1. **Gagal bila menjadi aplikasi setengah jadi.** Aplikasi yang hanya mengelola sebagian rantai (misalnya hanya RAB dan laporan harian, tetapi opname/termin masih manual di luar sistem) mengkhianati intent "satu aplikasi penuh".
 2. **Gagal bila rusak saat VO masuk.** Bila VO memaksa penimpaan RAB lama, hilangnya histori progres, atau perubahan makna angka historis, fondasi dianggap gagal.
 3. **Gagal bila tidak bisa diaudit.** Bila suatu angka progres/biaya/pembayaran tidak dapat ditelusuri ke dokumen bukti, pelaku, waktu, dan persetujuannya, aplikasi gagal memenuhi tujuan utamanya.
-4. **Gagal bila gate dapat dilewati diam-diam.** Progres yang ter-approve tanpa foto during/after, atau termin yang terbayar tanpa opname approved, berarti gate hanya dekoratif.
+4. **Gagal bila gate dapat dilewati diam-diam.** Progres yang ter-approve tanpa foto during/after — atau, pada `ProgressEntry` pertama per `RabItem` dalam satu `RabRevision`, tanpa foto before — atau termin yang terbayar tanpa opname approved, berarti gate hanya dekoratif.
 5. **Gagal bila bergantung pada satu orang/venue.** Pengetahuan operasional tidak boleh hanya hidup di spreadsheet pribadi atau ingatan satu staf.
 6. **Gagal bila rombak total diperlukan.** Bila menambah cabang, jenis bukti baru, atau mata uang baru memaksa perubahan skema destruktif, blueprint dianggap gagal.
 
@@ -205,8 +206,10 @@ Kedelapan keputusan berikut bersifat mengikat. Mengubah salah satunya setelah im
 - Approval workflow dapat dikonfigurasi per jenis dokumen/perusahaan melalui `ApprovalRequest` dan `ApprovalStep` (§8).
 - Gate wajib yang dikunci blueprint:
   - RAB (`RabRevision`) harus approved sebelum dipakai sebagai dasar kerja.
-  - Shop drawing yang relevan harus approved sebelum pekerjaan terkait dinyatakan boleh jalan (flag pada `RabItem`, §6c).
-  - Opname (`ProgressEntry` agregat periode) harus approved sebelum menjadi dasar termin.
+  - Item berflag `requires_shop_drawing` tidak bisa tercatat resmi sebelum shop drawing terkait `Approved`; gate diperiksa saat `ProgressEntry` diajukan dan diperiksa ulang saat approval (§6c, §14.1).
+  - Opname (entitas pengelompokan opname per periode atas kumpulan `ProgressEntry`, §14.1) harus approved sebelum menjadi dasar termin.
+  - Foto progres: during + after wajib pada setiap `ProgressEntry`; before wajib hanya pada `ProgressEntry` pertama per `RabItem` dalam satu `RabRevision` (§7.2).
+  - Setiap baris MRQ/PR atau PO yang memuat material master berflag kritis (`is_critical`, §6a) wajib `MaterialApproval` berstatus `Approved` sebelum PO terbit; material master non-kritis tidak digate (§6d).
   - Termin (`Invoice`) harus melalui approval sebelum dapat berstatus terbayar/Paid.
 - Approval bersifat append-only secara histori: langkah yang sudah diambil tidak dihapus/ditulis ulang; koreksi dilakukan dengan pengajuan baru.
 
@@ -227,23 +230,23 @@ Kedelapan keputusan berikut bersifat mengikat. Mengubah salah satunya setelah im
   - penerbit (issuer), penyetuju (approver), dan tanggal-tanggal terkait;
   - kolom `supersedes` yang menunjuk lampiran/revisi yang digantikan.
 - File fisik disimpan di object storage (§10); database hanya menyimpan metadata dan kunci file.
-- Status lampiran menjadi bagian dari gate: bukti yang belum `Approved`/sesuai syarat tidak memenuhi gate opname/termin (§7).
+- Status lampiran menjadi bagian dari gate: foto progres memenuhi syarat gate bila menempel pada `ProgressEntry` yang bersangkutan dan berstatus `Submitted`/`Approved` (`Draft`/`Rejected`/`Superseded` tidak memenuhi), dan approval opname menandainya `Approved` (§7.2); bukti lain hanya memenuhi gate bila berstatus sesuai syarat jenisnya di §7.
 
 ### 5.6 Penomoran dokumen otomatis dan periode terkunci
 
 - Penomoran dokumen dibuat otomatis per: perusahaan/cabang × proyek × jenis dokumen × tahun.
-- Contoh pola konseptual (format akhir terserah builder, §15): nomor urut unik, tidak terpakai ulang, tetap terbit walau dokumen dibatalkan.
+- Contoh pola konseptual (format default pilihan builder dan dapat diganti sebagai konfigurasi tanpa rombak skema, §14.1): nomor urut unik, tidak terpakai ulang, tetap terbit walau dokumen dibatalkan.
 - Periode proyek (bulan opname/keuangan) yang sudah ditutup dikunci: tidak ada entri/progres baru yang masuk ke periode tertutup; koreksi dilakukan pada periode berikutnya dengan jejak audit.
 
 ### 5.7 Multi mata uang, soft-delete/arsip, dan proyek tutup read-only
 
-- Model data multi mata uang: setiap transaksi bernilai uang menyimpan mata uangnya, dengan IDR sebagai mata uang utama/default.
+- Model data multi mata uang: setiap transaksi bernilai uang menyimpan mata uangnya dan snapshot kurs yang berlaku pada transaksi itu, dengan IDR sebagai mata uang utama/default (§14.1).
 - Data operasional memakai soft-delete/arsip, bukan hapus fisik, agar histori dan relasi bukti tetap dapat ditelusuri.
 - Proyek yang berstatus tutup menjadi read-only: tidak ada perubahan operasional; kebutuhan membuka kembali proyek adalah keputusan formal tercatat, bukan sekadar mengganti status secara informal oleh pengguna biasa.
 
 ### 5.8 Backup terjadwal yang teruji restore dan file terpusat
 
-- Backup terjadwal untuk basis data **dan** file dilakukan secara rutin.
+- Backup terjadwal dan terenkripsi untuk basis data **dan** file dilakukan secara rutin.
 - Backup wajib **teruji restore** secara berkala; backup yang belum pernah di-restore dianggap belum terbukti.
 - File disimpan terpusat pada S3-compatible object storage (MinIO untuk lokal/on-prem atau layanan cloud S3-compatible).
 - Backup file mengikuti/menyertakan isi object storage sesuai strategi operasional yang dipilih builder, dengan catatan keputusan di §15.
@@ -259,8 +262,9 @@ Berikut adalah peta lengkap aplikasi. Nomor domain memakai huruf agar mudah diru
 Mengelola data induk yang dipakai semua domain lain:
 
 - Perusahaan (`Company`) dan cabang (`Branch`).
-- Pengguna dan peran (`User`/`Role`) sebagai dasar RBAC (§5.3).
+- Pengguna dan peran (`User`/`Role`) sebagai dasar RBAC (§5.3). Seed peran awal generik (Direksi, PM, pelaksanaan/site, QC, logistik/gudang, keuangan, SDM lapangan, K3) disediakan sebagai titik awal dan dapat di-remap admin karena approval bersifat configurable (§14.1).
 - Klien (`Client`), pemasok (`Supplier`), subkontraktor (`Subcontractor`), pekerja (`Worker`), dan peralatan (`Equipment`) sebagai master; catatan operasionalnya hidup di domain masing-masing.
+- Master material (`Material`): nama material, satuan, kategori, dan flag `is_critical` (kritis/non-kritis). Penciptaan master material wajib mengisi klasifikasi kritis/non-kritis secara eksplisit — tidak ada default diam-diam — dan flag ditandai/diperbarui oleh peran Engineering (§6c, §7.1).
 - Item pekerjaan master (Master di luar proyek): nama pekerjaan, satuan, dan acuan AHSP (Analisa Harga Satuan Pekerjaan) sebagai templat.
 
 Batas domain ini: master tidak menyimpan transaksi. Transaksi selalu menempel pada proyek dan, bila relevan, pada `RabItem`.
@@ -270,7 +274,7 @@ Batas domain ini: master tidak menyimpan transaksi. Transaksi selalu menempel pa
 Mengelola asal-usul proyek sampai hak dan kewajiban kontraktualnya:
 
 - Tender: peserta tender, penawaran, klarifikasi, dan penetapan pemenang.
-- Kontrak: nilai kontrak, jaminan (bond) termasuk tanggal kadaluarsa, retensi yang disepakati, dan syarat termin.
+- Kontrak: nilai kontrak, jaminan (bond) termasuk tanggal kadaluarsa, retensi beserta jadwal pelepasannya dan checklist syarat pelepasan (diisi per kontrak saat kontrak dibuat; mendukung lepas sekali di FHO maupun bertahap, mis. sebagian di PHO, §14.1), dan syarat termin.
 - Adendum dan VO terversi: perubahan kontrak/VO dicatat sebagai versi baru yang terhubung ke kontrak induk, bukan penimpaan (§7).
 - Proyek (`Project`) sebagai wadah operasional satu kontrak pekerjaan.
 
@@ -282,11 +286,11 @@ Mengelola rencana teknis yang menjadi dasar pelaksanaan:
   - `requires_shop_drawing`
   - `requires_lab_test`
   - `requires_qc_inspection`
-- Shop drawing: dokumen berversi dengan status; status `Approved` berfungsi sebagai gate bagi pekerjaan yang memakai flag `requires_shop_drawing`.
+- Shop drawing: dokumen berversi dengan status; status `Approved` berfungsi sebagai gate bagi pekerjaan yang memakai flag `requires_shop_drawing` — gate diperiksa saat `ProgressEntry` diajukan dan diperiksa ulang saat approval, dan item berflag tersebut tidak bisa tercatat resmi sebelum shop drawing terkait `Approved` (§14.1).
 - Jadwal proyek:
   - task dan milestone (`ScheduleTask`/`Milestone`);
   - bar chart;
-  - kurva-S rencana yang diturunkan dari bobot % `RabItem`;
+  - kurva-S rencana yang diturunkan dari bobot % `RabItem` melalui alokasi bobot `ScheduleTask`↔`RabItem`, disimpan sebagai snapshot per revisi agar VO tidak menulis ulang baseline lama (§14.1);
   - jaringan CPM (Critical Path Method) dengan lintasan kritis.
 
 Catatan CPM: algoritma lintasan kritis dihitung dari relasi antar-task; detail representasi jaringan diserahkan ke builder selama hasil kurva-S dan lintasan kritis tetap dapat diaudit (§15).
@@ -295,11 +299,11 @@ Catatan CPM: algoritma lintasan kritis dihitung dari relasi antar-task; detail r
 
 Mengelola kebutuhan material/jasa subkontraktor sampai menjadi stok:
 
-- Permintaan: material request / purchase request (MRQ/PR).
+- Permintaan: material request / purchase request (MRQ/PR) per baris material master.
 - Pesanan: purchase order (PO) material dan PO subkontraktor.
-- Persetujuan material (`MaterialApproval`/submittal): gate sebelum PO material kritis diterbitkan.
+- Persetujuan material (`MaterialApproval`/submittal): untuk setiap baris MRQ/PR atau PO yang memuat material master berflag kritis (`is_critical` pada master material, §6a), `MaterialApproval` berstatus `Approved` wajib ada sebelum PO terbit; material master non-kritis tidak digate. Flag kritis ditandai/diperbarui oleh peran Engineering, dan penciptaan master material wajib mengisi klasifikasi kritis/non-kritis secara eksplisit tanpa default diam-diam (§6a).
 - Penerimaan barang (`GoodsReceipt`) yang merujuk surat jalan sebagai bukti penerimaan.
-- Pergerakan stok (`StockMovement`) dan opname gudang berkala.
+- Pergerakan stok (`StockMovement`) dan opname gudang berkala; valuasi stok keluar memakai rata-rata tertimbang dari penerimaan (§14.1).
 - Hutang kepada supplier dan subkontraktor yang timbul dari PO/penerimaan, sebagai dasar pembayaran pada domain keuangan.
 
 ### 6e. Pelaksanaan (Lapangan)
@@ -308,7 +312,7 @@ Mengelola fakta pekerjaan di lapangan:
 
 - Laporan harian (`DailyReport`) sebagai wadah satu hari kerja per proyek.
 - `ProgressEntry` per `RabItem`: volume periode dan volume kumulatif, `measured_by` dan `verified_by`.
-- Foto before/during/after per progres: foto during dan after adalah syarat gate approval (§7).
+- Foto per progres: foto during dan after wajib pada setiap `ProgressEntry`; foto before wajib hanya pada `ProgressEntry` pertama per `RabItem` dalam satu `RabRevision` (§7.2).
 - Tenaga kerja harian (`ManpowerEntry`) dan pemakaian peralatan (`EquipmentEntry`) per laporan harian.
 - Catatan kendala, cuaca, dan instruksi lapangan.
 
@@ -343,7 +347,7 @@ Mengelola keselamatan kerja:
 Domain ini **sengaja sempit**. Isinya hanya:
 
 - Absensi pekerja lapangan (`Attendance`).
-- Entri upah proyek (`PayrollEntry`) untuk pekerjaan/proyek bersangkutan.
+- Entri upah proyek (`PayrollEntry`) untuk pekerjaan/proyek bersangkutan, dengan nilai manual per entri tanpa perhitungan BPJS/pajak (§14.1).
 
 Domain ini **bukan** HR penuh. Secara eksplisit di luar scope:
 
@@ -359,7 +363,7 @@ Bila kebutuhan di atas muncul, itu kebutuhan sistem lain/aplikasi lain, bukan pe
 
 Mengelola uang proyek dan keterkaitannya dengan bukti:
 
-- Invoice/termin per opname yang **approved**, termasuk potongan retensi dan pelepasan retensi bila syarat terpenuhi.
+- Invoice/termin per opname yang **approved**, termasuk potongan retensi dan pelepasan retensi bila syarat terpenuhi. Pembayaran termin parsial boleh dicatat; status `Paid` tercapai saat kumulatif tertagih ≥ nilai invoice (§14.1).
 - Informasi faktur pajak yang melekat pada invoice terkait.
 - Transaksi kas per proyek (`FinancialTransaction`) yang terikat, bila relevan, ke `RabItem`, PO, atau invoice.
 - Hutang dagang/AP dan piutang/AR proyek.
@@ -425,15 +429,15 @@ Bukti bukan satu jenis lampiran umum. Setiap bukti terikat pada konteks transaks
 | Jenis bukti (konseptual) | Terikat ke |
 |---|---|
 | Backup kuantitas opname (perhitungan volume) | `RabItem` melalui `ProgressEntry` |
-| Foto before | `ProgressEntry` |
-| Foto during | `ProgressEntry` |
-| Foto after | `ProgressEntry` |
+| Foto before | `ProgressEntry` pertama per `RabItem` dalam satu `RabRevision` saja (lihat §7.2) |
+| Foto during | `ProgressEntry` (setiap entri) |
+| Foto after | `ProgressEntry` (setiap entri) |
 | Berita acara opname tertanda | `ProgressEntry`/opname periode |
 | Hasil inspeksi/RFI dan checklist | `RabItem`/`ProgressEntry` terkait |
 | Hasil uji lab | `RabItem` yang berflag `requires_lab_test` |
 | Surat jalan dan bukti penerimaan | `GoodsReceipt`/`PurchaseOrder` |
-| Submittal/`MaterialApproval` | `PurchaseOrder` material kritis |
-| Sertifikat material (SNI/test cert) | Material/`PurchaseOrder` terkait |
+| Submittal/`MaterialApproval` | Baris MRQ/PR atau PO yang memuat material master berflag kritis (`is_critical`, §6a) — wajib `Approved` sebelum PO terbit; material master non-kritis tidak digate |
+| Sertifikat material (SNI/test cert) | Material master/`PurchaseOrder` terkait |
 | Opname approved, BA tertanda, checklist berkas termin | `Invoice` (termin) |
 | Shop drawing approved | `RabItem` berflag `requires_shop_drawing` |
 
@@ -441,13 +445,21 @@ Secara teknis semua bukti di atas disimpan melalui mekanisme `DocumentAttachment
 
 ### 7.2 Gate progres/opname
 
-Sebuah `ProgressEntry` (dan agregat opname periodenya) **tidak dapat berstatus Approved** kecuali:
+Sebuah `ProgressEntry` (dan opname periodenya — lihat model internalnya di §14.1) **tidak dapat berstatus Approved** kecuali:
 
 1. Ada backup kuantitas opname yang terikat ke `RabItem` berversi yang benar.
-2. Ada foto during **dan** foto after yang memenuhi syarat statusnya.
-3. Bila `RabItem` berflag `requires_lab_test` dan/atau `requires_qc_inspection`, hasil lab/inspeksi yang disyaratkan sudah ada dan tidak berstatus gagal/NCR terbuka yang memblokir.
+2. Ada foto during **dan** foto after yang memenuhi syarat statusnya (berlaku pada setiap `ProgressEntry`).
+3. Bila `ProgressEntry` ini adalah entry pertama untuk pasangan `RabItem` + `RabRevision` yang bersangkutan, ada foto before yang memenuhi syarat statusnya; pada entry berikutnya untuk pasangan yang sama, foto before **tidak** wajib — yang wajib hanya during + after sesuai butir 2.
+4. Bila `RabItem` berflag `requires_shop_drawing`, shop drawing terkait sudah `Approved` — gate ini diperiksa saat `ProgressEntry` diajukan dan diperiksa ulang saat approval (§14.1).
+5. Bila `RabItem` berflag `requires_lab_test` dan/atau `requires_qc_inspection`, hasil lab/inspeksi yang disyaratkan sudah ada dan tidak berstatus gagal/NCR terbuka yang memblokir.
 
-Foto before tetap diwajibkan sebagai bukti awal pekerjaan untuk item yang dikerjakan, tetapi gate minimum yang memblokir approval adalah during + after sesuai keputusan bounding di atas.
+Aturan foto before ditegaskan sebagai berikut:
+
+- Foto before **wajib hanya** pada `ProgressEntry` pertama per `RabItem` dalam satu `RabRevision`. Entry berikutnya untuk pasangan `RabItem` + `RabRevision` yang sama hanya wajib foto during + after.
+- Penentuan "entry pertama" memakai prinsip: entry non-rejected pertama (status Submitted ke atas, yaitu `Submitted`/`Approved`) untuk pasangan `RabItem` + `RabRevision` tersebut. Bila entry itu kemudian `Rejected`/`Superseded`, kewajiban before berpindah ke entry pengganti non-rejected berikutnya. Detail implementasi selebihnya adalah wewenang builder.
+- Karena pasangan dihitung per `RabRevision`, `RabRevision` baru (mis. hasil VO, §7.4) mempunyai entry pertama baru yang kembali wajib foto before.
+
+Status foto yang memenuhi gate: foto harus menempel pada `ProgressEntry` yang bersangkutan dan berstatus `Submitted` atau `Approved` — foto berstatus `Draft`, `Rejected`, atau `Superseded` tidak memenuhi gate. Approval opname menandai foto-foto yang disyaratkan (during/after pada setiap entry, before pada entry pertama) sebagai `Approved`.
 
 ### 7.3 Gate termin
 
@@ -456,13 +468,15 @@ Sebuah `Invoice`/termin **tidak dapat berstatus Paid** kecuali:
 1. Termin tersebut lahir dari opname yang sudah `Approved` (§7.2).
 2. Ada berita acara (BA) opname/termin yang tertanda.
 3. Checklist berkas termin terpenuhi (dokumen-dokumen syarat sesuai ketentuan kontrak proyek bersangkutan).
-4. Ketentuan retensi pada kontrak diterapkan: potongan retensi pada termin berjalan, pelepasan hanya bila syarat pelepasan kontrak terpenuhi (§9 alur 7).
+4. Ketentuan retensi pada kontrak diterapkan: potongan retensi pada termin berjalan, pelepasan hanya bila syarat pelepasan kontrak terpenuhi — dapat lepas sekali di FHO atau bertahap sesuai jadwal per kontrak (§9 alur 7, §14.1).
+
+Pembayaran termin parsial boleh dicatat; status `Paid` tercapai saat kumulatif tertagih ≥ nilai invoice (§14.1).
 
 ### 7.4 VO selalu revisi baru
 
 - VO (perubahan lingkup) menghasilkan `RabRevision` baru. Revisi lama tidak pernah ditimpa atau dihapus nilainya.
 - Progres yang sudah terjadi tetap berada pada revisi di mana ia dicatat (revisi lama), sehingga histori tidak berubah makna.
-- Pekerjaan yang lahir dari VO dicatat pada `RabRevision` baru dan mengalir melalui gate yang sama: backup kuantitas, foto, dan mutunya.
+- Pekerjaan yang lahir dari VO dicatat pada `RabRevision` baru dan mengalir melalui gate yang sama: backup kuantitas, foto (termasuk foto before pada entry pertama per `RabItem` dalam revisi baru itu, §7.2), dan mutunya.
 - Kontrak terkait diperbarui melalui adendum terversi (§6b), sejalan dengan revisi RAB.
 
 Konsekuensi praktis: laporan "progres proyek" pada satu waktu adalah gabungan progres lintas revisi yang berlaku, tetapi setiap angka tetap dapat ditelusuri ke revisi asalnya.
@@ -483,11 +497,11 @@ Entitas yang menandai tulang punggung sistem:
 
 - `Contract` + `Amendment` (adendum): nilai kontrak, jaminan dan kadaluarsanya, retensi, syarat termin; adendum terversi.
 - `RabRevision` + `RabItem`: revisi RAB dan item-itemnya (volume, satuan, harga, bobot %, AHSP, spesifikasi, flag gate).
-- `ScheduleTask` / `Milestone`: jadwal, relasi antar-task untuk CPM, tanggal rencana, dan bobot penurun kurva-S.
+- `ScheduleTask` / `Milestone`: jadwal, relasi antar-task untuk CPM, tanggal rencana, dan bobot penurun kurva-S. Relasi `ScheduleTask`↔`RabItem` dimodelkan via alokasi bobot, dan kurva rencana disimpan sebagai snapshot per revisi (§14.1).
 
 ### 8.3 Entitas pengadaan dan gudang
 
-- `PurchaseRequest` (PR/MRQ), `PurchaseOrder` (material dan subkon), `MaterialApproval` (submittal), `GoodsReceipt`, `StockMovement`, termasuk opname gudang.
+- `PurchaseRequest` (PR/MRQ), `PurchaseOrder` (material dan subkon), `MaterialApproval` (submittal), `GoodsReceipt`, `StockMovement`, termasuk opname gudang. `MaterialApproval` digate oleh flag `is_critical` pada master material (§6a, §6d): baris MRQ/PR atau PO bermaterial master berflag kritis wajib `MaterialApproval` `Approved` sebelum PO terbit; material master non-kritis tidak digate, dan valuasi stok keluar memakai rata-rata tertimbang dari penerimaan (§14.1).
 
 ### 8.4 Entitas pelaksanaan
 
@@ -507,14 +521,14 @@ Entitas yang menandai tulang punggung sistem:
 - `DocumentAttachment`: lampiran polymorphic terstruktur (§5.5).
 - `NotificationLog`: catatan notifikasi (§6l).
 - `AuditLog`: jejak perubahan append-only (§5.4).
-- Entitas master (§6a): `Company`, `Branch`, `User`/`Role`, `Client`, `Supplier`, `Subcontractor`, `Worker`, `Equipment`, master item pekerjaan/satuan/AHSP, serta data pendukung platform (periode, penomoran, pengaturan mata uang).
+- Entitas master (§6a): `Company`, `Branch`, `User`/`Role`, `Client`, `Supplier`, `Subcontractor`, `Worker`, `Equipment`, `Material` (master material, dengan flag `is_critical` yang wajib diisi eksplisit saat penciptaan dan ditandai/diperbarui peran Engineering), master item pekerjaan/satuan/AHSP, serta data pendukung platform (periode, penomoran, pengaturan mata uang).
 
 ### 8.8 Relasi kunci
 
 - Satu `Project` memiliki banyak: kontrak/adendum terkait, revisi RAB, task jadwal, PR/PO, laporan harian, inspeksi, transaksi keuangan, invoice, dan dokumen.
 - Semua progres dan biaya operasional **menempel pada `RabItem` berversi** bila transaksinya adalah pekerjaan/material untuk item tertentu. Kas untuk biaya tidak langsung adalah pengecualian yang alasannya dicatat, bukan pengecualian tak terjelaskan.
 - `Contract` adalah induk kontraktual `Project`; satu proyek dikerjakan dalam satu kerangka kontrak (dengan adendum-amandemennya).
-- `ApprovalRequest` dapat menempel pada banyak jenis subjek (RAB, shop drawing, opname, termin, PO kritis, dan lain-lain) melalui pola polymorphic yang setara dengan `DocumentAttachment`.
+- `ApprovalRequest` dapat menempel pada banyak jenis subjek (RAB, shop drawing, opname, termin, baris PO yang memuat material master berflag kritis, dan lain-lain) melalui pola polymorphic yang setara dengan `DocumentAttachment`.
 - `AuditLog` menempel pada entitas yang berubah tanpa mengubah perilaku entitas itu sendiri.
 
 ### 8.9 Yang sengaja tidak ditetapkan di sini
@@ -538,29 +552,29 @@ Setiap alur berikut harus dapat dijalankan ujung-ke-ujung di aplikasi final. Nam
 ### 9.2 Alur 2 — Perencanaan disetujui sebelum kerja
 
 1. `RabRevision` awal disusun dari kontrak dan master AHSP/satuan.
-2. Jadwal disusun: task, milestone, relasi CPM, kurva-S rencana dari bobot %.
+2. Jadwal disusun: task, milestone, relasi CPM, kurva-S rencana dari bobot % (relasi `ScheduleTask`↔`RabItem` via alokasi bobot; kurva rencana disimpan sebagai snapshot per revisi, §14.1).
 3. Shop drawing yang diperlukan diajukan dan melalui approval.
-4. RAB dan shop drawing berstatus `Approved` menjadi syarat pekerjaan terkait boleh mulai dicatat progresnya.
+4. RAB berstatus `Approved` menjadi syarat pekerjaan terkait boleh mulai dicatat progresnya; untuk item berflag `requires_shop_drawing`, shop drawing terkait harus `Approved` sebelum item tersebut bisa tercatat resmi — gate diperiksa saat `ProgressEntry` diajukan dan diperiksa ulang saat approval (§14.1).
 
 Titik kunci: tidak ada pekerjaan yang "resmi" sebelum perencanaannya disetujui.
 
 ### 9.3 Alur 3 — Pengadaan sampai gudang
 
-1. Kebutuhan material/jasa diajukan sebagai PR/MRQ.
-2. MaterialApproval/submittal disetujui (wajib untuk material kritis).
-3. PO material/subkon diterbitkan.
+1. Kebutuhan material/jasa diajukan sebagai PR/MRQ per baris material master.
+2. Untuk setiap baris yang memuat material master berflag kritis (`is_critical` pada master material, ditandai/diperbarui peran Engineering, §6a), `MaterialApproval`/submittal wajib `Approved` sebelum PO terbit; baris bermaterial master non-kritis tidak digate. Klasifikasi kritis/non-kritis pada master material wajib diisi eksplisit saat penciptaan master — tidak ada default diam-diam — sehingga material belum terdaftar/berklasifikasi tidak dapat lolos tanpa keputusan.
+3. PO material/subkon diterbitkan (setelah gate langkah 2 terpenuhi bila barisnya berflag kritis).
 4. Material diterima dengan `GoodsReceipt` berdasar surat jalan.
 5. Penerimaan menjadi `StockMovement` masuk; pemakaian dan opname gudang tercatat sebagai pergerakan stok.
 
 ### 9.4 Alur 4 — Pelaksanaan sampai opname
 
 1. Laporan harian dibuat per hari per proyek.
-2. `ProgressEntry` per `RabItem` diisi: volume periode/kumulatif, diukur oleh (`measured_by`) dan diverifikasi oleh (`verified_by`), foto before/during/after.
+2. `ProgressEntry` per `RabItem` diisi: volume periode/kumulatif, diukur oleh (`measured_by`) dan diverifikasi oleh (`verified_by`), foto during/after (dan foto before hanya pada entry pertama per `RabItem` dalam satu `RabRevision`, §7.2).
 3. Manpower, peralatan, kendala, cuaca, dan instruksi dicatat pada hari yang sama.
-4. Pada akhir periode, progres periode dirangkum menjadi opname dan diajukan melalui approval.
+4. Pada akhir periode, progres periode dirangkum menjadi opname dan diajukan melalui approval (model internal: entitas pengelompokan opname per periode sebagai subjek approval atas kumpulan `ProgressEntry`, §14.1).
 5. Opname `Approved` menjadi dasar termin dan kurva-S actual.
 
-Data lapangan boleh masuk offline melalui PWA dan tersinkron (§10); status approval hanya terjadi di server.
+Data lapangan boleh masuk offline melalui PWA dan tersinkron (§10); status approval hanya terjadi di server. Entri offline memakai UUID klien stabil; bila periode sudah terkunci/sudah tersupersede saat sinkron, entri masuk antrean konflik untuk koreksi manual dan tidak pernah menimpa data server (§14.1).
 
 ### 9.5 Alur 5 — Mutu sebagai gate termin
 
@@ -581,9 +595,9 @@ Tidak ada langkah "edit RAB lama".
 ### 9.7 Alur 7 — PHO sampai tutup proyek
 
 1. Pekerjaan selesai secara fisik; PHO (serah terima sementara) dicatat.
-2. Proyek memasuki masa pemeliharaan dengan retensi masih ditahan sesuai kontrak.
+2. Proyek memasuki masa pemeliharaan dengan sisa retensi masih ditahan sesuai jadwal kontrak.
 3. FHO (serah terima akhir) dicatat setelah masa pemeliharaan dan syaratnya terpenuhi.
-4. Retensi dilepas sesuai ketentuan kontrak.
+4. Retensi dilepas sesuai ketentuan kontrak — lepas sekali di FHO atau bertahap (mis. sebagian di PHO) sesuai persen dan checklist per kontrak (§14.1).
 5. Dokumen as-built dikumpulkan sebagai dokumen terstruktur berversi.
 6. Proyek ditutup dan menjadi **read-only** (§5.7).
 
@@ -623,7 +637,7 @@ Struktur berikut adalah struktur tingkat atas yang diharapkan. Nama folder persi
 
 ```text
 app/Domains/
-  Master/         # 6a company, branch, user/role, client, supplier, subkon, worker, equipment, item/AHSP
+  Master/         # 6a company, branch, user/role, client, supplier, subkon, worker, equipment, material (flag is_critical), item/AHSP
   Contract/       # 6b tender, kontrak, adendum/VO
   Engineering/    # 6c RabRevision/RabItem, shop drawing, jadwal/CPM/kurva-S
   Procurement/    # 6d PR/PO, MaterialApproval, GoodsReceipt, StockMovement, hutang
@@ -678,13 +692,13 @@ Urutan ini adalah urutan **pengerjaan dan pengujian internal**, bukan rencana ri
 
 ### Tahap 4 — Pengadaan & gudang
 
-- Isi: PR/MRQ, `MaterialApproval` sebagai gate PO kritis, PO, `GoodsReceipt` + surat jalan, `StockMovement` + opname gudang (§6d).
-- **Kriteria selesai (1 baris):** satu rantai PR → submittal → PO → penerimaan → stok masuk terbukti tanpa jalan pintas yang melewati gate submittal.
+- Isi: PR/MRQ, `MaterialApproval` sebagai gate PO untuk baris bermaterial master berflag kritis (§6a, §6d), PO, `GoodsReceipt` + surat jalan, `StockMovement` + opname gudang (§6d).
+- **Kriteria selesai (1 baris):** satu rantai PR → submittal → PO → penerimaan → stok masuk terbukti tanpa jalan pintas yang melewati gate submittal untuk material master berflag kritis, dan material master non-kritis terbukti tidak digate.
 
 ### Tahap 5 — PWA lapangan sampai opname approved
 
-- Isi: PWA offline queue + kamera, laporan harian, `ProgressEntry`, foto before/during/after, manpower/equipment, sinkronisasi, opname periode sampai `Approved` (§6e, §7.2).
-- **Kriteria selesai (1 baris):** laporan lapangan dibuat offline, tersinkron tanpa dobel, dan opname tanpa foto during/after tidak dapat di-approve.
+- Isi: PWA offline queue + kamera, laporan harian, `ProgressEntry`, foto during/after pada setiap entry dan foto before hanya pada entry pertama per `RabItem` dalam satu `RabRevision`, manpower/equipment, sinkronisasi, opname periode sampai `Approved` (§6e, §7.2).
+- **Kriteria selesai (1 baris):** laporan lapangan dibuat offline, tersinkron tanpa dobel, dan opname tanpa foto during/after — atau entry pertama tanpa foto before — tidak dapat di-approve.
 
 ### Tahap 6 — Mutu/lab, K3, dan SDM lapangan
 
@@ -713,7 +727,7 @@ Urutan ini adalah urutan **pengerjaan dan pengujian internal**, bukan rencana ri
 | Performa file/dokumen | Kantor dan lapangan lambat, foto gagal tampil/unggah | Object storage terpusat, kompresi foto, thumbnail, dan unggahan tidak memblokir pencatatan offline; file asli tetap disimpan |
 | Keamanan dan kebocoran data proyek | Data kontrak/keuangan terekspos, approval dipalsukan | RBAC per proyek/peran (§5.3), HTTPS untuk seluruh akses, backup terenkripsi, dan audit atas tindakan sensitif |
 | VO di tengah proyek | Histori RAB/progres rusak, termin salah dasar | VO selalu `RabRevision` baru tanpa menimpa lama (§7.4) |
-| Sinyal buruk lapangan | Laporan hilang atau dobel saat sinkron | Offline queue PWA dengan identitas entri yang stabil dan sinkronisasi idempotent (§10); status sinkron terlihat oleh pengguna |
+| Sinyal buruk lapangan | Laporan hilang atau dobel saat sinkron | Offline queue PWA dengan identitas entri yang stabil (UUID klien stabil) dan sinkronisasi idempotent (§10); entri untuk periode yang sudah terkunci/tersupersede saat sinkron masuk antrean konflik untuk koreksi manual dan tidak pernah menimpa data server, approval hanya di server (§14.1); status sinkron terlihat oleh pengguna |
 | Backup tidak pernah teruji | Saat bencana, restore gagal | Uji restore berkala adalah kriteria selesai tahap 8 dan bagian operasional platform (§5.8) |
 
 ---
@@ -729,23 +743,40 @@ Delapan butir berikut adalah keputusan user yang menjadi dasar dokumen ini. Buti
 5. **SDM lapangan hanya absensi + upah proyek.** Bukan HR penuh, bukan BPJS, bukan pajak, bukan rekrutmen (§6h).
 6. **Lab bersifat kondisional.** Uji lab hanya berjalan untuk `RabItem` yang berflag `requires_lab_test`; jenis uji mengikuti karakter itemnya (§6f).
 7. **VO tidak pernah menimpa RAB lama.** VO menghasilkan `RabRevision` baru; progres lama tetap di revisinya (§7.4).
-8. **Gate bukti mengikat.** Progres tidak `Approved` tanpa backup kuantitas + foto during/after (+ lab/QC bila berflag); termin tidak `Paid` tanpa opname approved, BA tertanda, dan checklist berkas (§7.2–§7.3). Audit append-only dan backup teruji restore sama mengikatnya (§5.4, §5.8).
+8. **Gate bukti mengikat.** Progres tidak `Approved` tanpa backup kuantitas + foto during/after (+ foto before hanya pada `ProgressEntry` pertama per `RabItem` dalam satu `RabRevision`; + lab/QC bila berflag); termin tidak `Paid` tanpa opname approved, BA tertanda, dan checklist berkas (§7.2–§7.3). Audit append-only dan backup teruji restore sama mengikatnya (§5.4, §5.8).
 
 Butir 8 sengaja memuat seluruh rantai bukti dalam satu keputusan karena memisahkannya menjadi persetujuan terpisah berisiko salah satu mata rantai dilonggarkan tanpa sadar.
+
+### 14.1 Keputusan builder-check — Oscar, 2026-12-12
+
+Butir-butir berikut adalah keputusan Oscar/builder dari builder check tanggal 12 Desember 2026 — bukan keputusan user pada §14 di atas. Butir ini terikat oleh batas §15, dan rujukannya tersebar dari §5–§13 dan §17 sebagaimana ditandai.
+
+1. Jadwal pelepasan retensi per kontrak mendukung lepas sekali di FHO maupun bertahap (mis. sebagian di PHO); persen & syarat checklist pelepasan diisi per kontrak saat kontrak dibuat.
+2. Format nomor dokumen memakai generator bertemplate per perusahaan/cabang×proyek×jenis×tahun; format default pilihan builder dan dapat diganti sebagai konfigurasi tanpa rombak skema.
+3. Skema fisik (nama tabel/kolom/tipe/indeks), representasi CPM, library PDF/Excel/thumbnail, detail UI, vendor WA/email, dan strategi operasional backup adalah wewenang builder dalam batas §15; backup tetap terjadwal, terenkripsi, teruji restore, dan file di S3-compatible bukan blob DB.
+4. Gate shop drawing diperiksa saat `ProgressEntry` diajukan dan diperiksa ulang saat approval; item berflag `requires_shop_drawing` tidak bisa tercatat resmi sebelum shop drawing `Approved`.
+5. Model opname internal memakai entitas pengelompokan opname per periode sebagai subjek approval atas kumpulan `ProgressEntry`; perilaku ke pengguna tetap sama.
+6. Kurva-S: relasi `ScheduleTask`↔`RabItem` dimodelkan via alokasi bobot; kurva rencana disimpan sebagai snapshot per revisi agar VO tidak menulis ulang baseline lama.
+7. Konflik sinkronisasi PWA: entri offline memakai UUID klien stabil; bila periode sudah terkunci/sudah tersupersede saat sinkron, entri masuk antrean konflik untuk koreksi manual, tidak pernah menimpa data server; approval hanya di server.
+8. Pembayaran termin parsial boleh dicatat; status `Paid` tercapai saat kumulatif tertagih ≥ nilai invoice.
+9. Valuasi stok keluar memakai rata-rata tertimbang dari penerimaan.
+10. `PayrollEntry` memakai nilai manual per entri, tanpa hitung BPJS/pajak.
+11. Kurs multi-mata-uang memakai snapshot pada transaksi.
+12. Seed peran awal generik (Direksi, PM, pelaksanaan/site, QC, logistik/gudang, keuangan, SDM lapangan, K3) dapat di-remap admin karena approval configurable; status proyek diturunkan dari alur §9.
 
 ---
 
 ## 15. Bagian yang Terserah Builder
 
-Bagian berikut adalah kebebasan builder. Kebebasan ini hanya sah selama tidak mengubah keputusan fondasi §5, gate §7, peta domain §6, dan alur §9.
+Bagian berikut adalah kebebasan builder. Kebebasan ini hanya sah selama tidak mengubah keputusan fondasi §5, gate §7, peta domain §6, dan alur §9. Keputusan builder-check Oscar pada §14.1 adalah pelaksanaan wewenang builder pada bagian ini (dan untuk hal yang diatur keduanya, §14.1 yang lebih spesifik yang diikuti).
 
 - Detail skema fisik: nama tabel/kolom persis, tipe data, indeks, dan strategi migrasi.
-- Format string penomoran dokumen yang dihasilkan generator §5.6, selama sifat per-perusahaan/proyek/jenis/tahun dan keunikan nomor dipertahankan.
+- Format string penomoran dokumen yang dihasilkan generator §5.6, selama sifat per-perusahaan/proyek/jenis/tahun dan keunikan nomor dipertahankan (format default pilihan builder, dapat diganti sebagai konfigurasi tanpa rombak skema, §14.1).
 - Nama class, namespace, dan naming internal lain, selama struktur per domain §11 dipertahankan.
 - Library kecil pendukung, misalnya pembangkit PDF/Excel, kompresi/ thumbnail foto, dan perhitungan CPM — selama aturan bisnis tetap milik aplikasi dan dapat diuji.
 - Struktur dan cakupan test di luar yang diwajibkan kriteria tahap §12.
 - Pilihan vendor/penyedia gateway WhatsApp dan email pada modul §6l, selama antarmuka modularnya swappable.
-- Strategi operasional backup (retensi salinan, lokasi, jadwal persis), selama backup DB+file terjadwal, terenkripsi, dan teruji restore.
+- Strategi operasional backup (retensi salinan, lokasi, jadwal persis), selama backup DB+file terjadwal, terenkripsi, teruji restore, dan file di S3-compatible bukan blob DB (§14.1).
 - Pilihan representasi jaringan CPM, selama lintasan kritis dan kurva-S dapat dihitung dan diaudit dari data yang sama.
 - Detail UI: susunan halaman Filament, komponen PWA, dan wording antarmuka, selama status gate dan status sinkron dapat dipahami pengguna lapangan.
 
@@ -777,7 +808,7 @@ Tidak ada kode aplikasi yang ditulis atas dasar dokumen ini sebelum langkah 1–
 Aplikasi dianggap memenuhi blueprint ini bila seluruh pernyataan berikut benar secara bersamaan:
 
 1. Ketujuh alur §9 dapat dijalankan ujung-ke-ujung pada data contoh multi-proyek tanpa intervensi di luar aplikasi.
-2. Setiap progres `Approved` dapat ditelusuri ke `RabItem` berversi, backup kuantitas, foto during/after, dan hasil lab/QC bila berflag.
+2. Setiap progres `Approved` dapat ditelusuri ke `RabItem` berversi, backup kuantitas, foto during/after (dan foto before pada `ProgressEntry` pertama per `RabItem` dalam satu `RabRevision`), dan hasil lab/QC bila berflag.
 3. Setiap termin `Paid` dapat ditelusuri ke opname approved, BA tertanda, checklist berkas, dan penerapan retensi yang benar.
 4. VO yang dimasukkan di tengah proyek menghasilkan revisi baru dan tidak mengubah angka/histori revisi sebelumnya.
 5. Kurva-S rencana vs actual serta deviasi jadwal/biaya terhitung dari bobot dan progres yang sama dengan opname — tidak ada angka laporan karangan.
