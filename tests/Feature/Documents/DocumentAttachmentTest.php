@@ -463,6 +463,29 @@ class DocumentAttachmentTest extends TestCase
         $this->assertSame([$attachment->file_path], Storage::disk('s3')->allFiles());
     }
 
+    public function test_filament_create_with_empty_required_fields_is_validation_error_and_creates_no_row(): void
+    {
+        // Paket G: submit gagal validasi lewat UI — field wajib kosong
+        // menjadi validation error dan tidak ada baris lampiran tercipta.
+        // (Sukses submit UI dibuktikan test_filament_create_page_* di atas.)
+        $this->seed(RolesPermissionsSeeder::class);
+        Storage::fake('s3');
+
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        Livewire::test(CreateDocumentAttachment::class)
+            ->fillForm([
+                'title' => 'Tanpa berkas dan attachable',
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['attachable_id', 'file']);
+
+        $this->assertDatabaseCount('document_attachments', 0);
+    }
+
     public function test_filament_edit_by_branch_bound_actor_keeps_company_level_scope_on_branch_null_attachment(): void
     {
         $this->seed(RolesPermissionsSeeder::class);

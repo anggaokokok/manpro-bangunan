@@ -163,6 +163,36 @@ class MasterPartiesTest extends TestCase
         $this->assertSame(1, Client::query()->where('code', 'CLI-DUP')->count());
     }
 
+    public function test_filament_create_client_submit_persists_row_with_actor_company_scope(): void
+    {
+        // Paket G: satu master T9 create submit lewat UI berhasil —
+        // baris DB ada dan company terisi scope aktor terikat.
+        $this->seed(RolesPermissionsSeeder::class);
+        $company = Company::factory()->create();
+
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('master.clients.view');
+        $actor->givePermissionTo('master.clients.create');
+        $this->actingAs($actor);
+
+        $this->get('/admin/clients/create')->assertOk();
+
+        Livewire::test(CreateClient::class)
+            ->fillForm([
+                'code' => 'CLI-UI-01',
+                'name' => 'Klien UI',
+                'is_active' => true,
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $this->assertDatabaseHas('clients', [
+            'company_id' => $company->id,
+            'code' => 'CLI-UI-01',
+            'name' => 'Klien UI',
+        ]);
+    }
+
     public function test_all_master_party_resources_are_registered_in_panel(): void
     {
         $this->seed(\Database\Seeders\RolesPermissionsSeeder::class);

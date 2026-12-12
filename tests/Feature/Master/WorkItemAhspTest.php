@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Master;
 
+use App\Domains\Master\Filament\Resources\Pages\CreateWorkItem;
 use App\Domains\Master\Models\AhspLine;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
@@ -14,6 +15,7 @@ use App\Domains\Platform\Audit\Models\AuditLog;
 use Database\Seeders\RolesPermissionsSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class WorkItemAhspTest extends TestCase
@@ -243,6 +245,49 @@ class WorkItemAhspTest extends TestCase
         foreach (['/admin/work-item-categories', '/admin/work-items'] as $url) {
             $this->actingAs($direksi)->get($url)->assertOk();
         }
+    }
+
+    public function test_filament_create_work_item_with_ahsp_repeater_persists_lines_and_final_price(): void
+    {
+        // Paket G (+A): create WorkItem lewat repeater AHSP UI —
+        // baris tersimpan dan ahspUnitPrice() memakai normalisasi
+        // final half-up (3 x 0.3333 x 100.01 -> 100.00, bukan 99.99).
+        $company = Company::factory()->create();
+        $unit = Unit::factory()->create(['company_id' => $company->id]);
+        $category = WorkItemCategory::factory()->create(['company_id' => $company->id]);
+
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('master.work-items.view');
+        $actor->givePermissionTo('master.work-items.create');
+        $this->actingAs($actor);
+
+        $this->get('/admin/work-items/create')->assertOk();
+
+        $line = static fn (string $name): array => [
+            'name' => $name,
+            'coefficient' => '0.3333',
+            'unit_id' => $unit->id,
+            'unit_price' => '100.01',
+        ];
+
+        Livewire::test(CreateWorkItem::class)
+            ->fillForm([
+                'code' => 'WI-UI-01',
+                'name' => 'Pekerjaan UI',
+                'unit_id' => $unit->id,
+                'category_id' => $category->id,
+                'currency_code' => 'IDR',
+                'is_active' => true,
+                'ahspLines' => [$line('Semen'), $line('Pasir'), $line('Batu')],
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $workItem = WorkItem::query()->where('code', 'WI-UI-01')->firstOrFail();
+
+        $this->assertSame($company->id, (int) $workItem->company_id);
+        $this->assertSame(3, $workItem->ahspLines()->count());
+        $this->assertSame('100.00', $workItem->ahspUnitPrice());
     }
 
     public function test_work_item_create_and_edit_pages_render(): void

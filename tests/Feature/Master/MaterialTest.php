@@ -2,6 +2,8 @@
 
 namespace Tests\Feature\Master;
 
+use App\Domains\Master\Filament\Resources\Pages\CreateMaterial;
+use App\Domains\Master\Filament\Resources\Pages\ListMaterials;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Material;
@@ -13,6 +15,7 @@ use App\Domains\Master\Support\PermissionCatalog;
 use App\Domains\Platform\Audit\Models\AuditLog;
 use Database\Seeders\RolesPermissionsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class MaterialTest extends TestCase
@@ -168,6 +171,70 @@ class MaterialTest extends TestCase
 
         $this->expectException(\Illuminate\Auth\Access\AuthorizationException::class);
         app(MaterialService::class)->updateCriticality($material->id, true, $direksi);
+    }
+
+    public function test_filament_toggle_criticality_action_as_engineering_flips_flag_with_correct_audit_actor(): void
+    {
+        // Paket G (+B): aksi tandai-kritis lewat UI sebagai Engineering
+        // mengubah flag dan audit actor_id adalah aktor UI tersebut.
+        $company = Company::factory()->create();
+        $material = Material::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'is_critical' => false,
+        ]);
+        $engineering = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $engineering->assignRole('Engineering');
+        $engineering->givePermissionTo('master.materials.view');
+        $engineering->givePermissionTo('master.materials.set_criticality');
+        $this->actingAs($engineering);
+
+        $this->get('/admin/materials')->assertOk();
+
+        Livewire::test(ListMaterials::class)
+            ->callTableAction('toggleCriticality', $material)
+            ->assertHasNoTableActionErrors();
+
+        $this->assertTrue($material->fresh()->is_critical);
+
+        $rows = AuditLog::query()
+            ->where('auditable_type', Material::class)
+            ->where('auditable_id', $material->id)
+            ->where('event', 'criticality_changed')
+            ->get();
+
+        $this->assertCount(1, $rows);
+        $this->assertSame($engineering->id, (int) $rows->first()->actor_id);
+    }
+
+    public function test_filament_create_material_submit_with_explicit_non_critical_persists_false(): void
+    {
+        // Paket G: create submit Material dengan is_critical=0 eksplisit
+        // tersimpan false di DB (bukan default diam-diam).
+        $company = Company::factory()->create();
+        $unit = Unit::factory()->create(['company_id' => $company->id]);
+        $category = MaterialCategory::factory()->create(['company_id' => $company->id]);
+
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('master.materials.view');
+        $actor->givePermissionTo('master.materials.create');
+        $this->actingAs($actor);
+
+        $this->get('/admin/materials/create')->assertOk();
+
+        Livewire::test(CreateMaterial::class)
+            ->fillForm([
+                'code' => 'MAT-UI-01',
+                'name' => 'Material UI',
+                'unit_id' => $unit->id,
+                'category_id' => $category->id,
+                'is_critical' => 0,
+                'is_active' => true,
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $material = Material::query()->where('code', 'MAT-UI-01')->firstOrFail();
+        $this->assertSame($company->id, (int) $material->company_id);
+        $this->assertFalse($material->is_critical);
     }
 
     public function test_permission_catalog_contains_material_master_permissions(): void
