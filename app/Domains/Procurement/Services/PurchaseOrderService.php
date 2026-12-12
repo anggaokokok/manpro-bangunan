@@ -17,6 +17,7 @@ use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use App\Domains\Procurement\Models\GoodsReceipt;
+use App\Domains\Procurement\Models\Payable;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\PurchaseRequest;
@@ -713,16 +714,18 @@ class PurchaseOrderService
     }
 
     /**
-     * Aturan cancel bertahap: Draft dan Issued boleh selama
-     * belum ada GoodsReceipt yang merujuk PO ini (per perluasan
-     * Task 7 untuk Issued, diperluas ruling Task 8 untuk Draft —
-     * penerimaan Draft maupun Confirmed sama-sama mengunci,
-     * agar tidak ada GR yatim yang tak pernah bisa confirm);
-     * Completed dan Cancelled selalu ditolak. Cek Payable
-     * (Task 9) hidup pada `cancel()` yang sama di tasknya.
-     * Preseden PROJECT_CLOSED tetap di tangan pemanggil
-     * (`cancel()` memeriksa Closed sebelum method ini, ruling
-     * Task 4).
+     * Aturan cancel bertahap (staging final Task 9): Draft dan
+     * Issued boleh selama belum ada GoodsReceipt yang merujuk
+     * PO ini (perluasan Task 7 untuk Issued, diperluas ruling
+     * Task 8 untuk Draft — penerimaan Draft maupun Confirmed
+     * sama-sama mengunci, agar tidak ada GR yatim yang tak
+     * pernah bisa confirm) dan belum ada Payable untuk PO ini
+     * (perluasan Task 9 — hutang yang sudah timbul dari
+     * penerimaan supplier maupun sertifikasi subkon mengunci
+     * cancel dari status mana pun yang dapat di-cancel);
+     * Completed dan Cancelled selalu ditolak. Preseden
+     * PROJECT_CLOSED tetap di tangan pemanggil (`cancel()`
+     * memeriksa Closed sebelum method ini, ruling Task 4).
      *
      * @throws DomainException PURCHASE_ORDER_NOT_CANCELLABLE
      */
@@ -732,7 +735,8 @@ class PurchaseOrderService
             || $purchaseOrder->status === PurchaseOrder::STATUS_ISSUED;
 
         if ($cancellableStatus
-            && ! $this->purchaseOrderHasGoodsReceipt((int) $purchaseOrder->id)) {
+            && ! $this->purchaseOrderHasGoodsReceipt((int) $purchaseOrder->id)
+            && ! $this->purchaseOrderHasPayable((int) $purchaseOrder->id)) {
             return;
         }
 
@@ -749,6 +753,23 @@ class PurchaseOrderService
         return GoodsReceipt::query()
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
+            ->where('purchase_order_id', $purchaseOrderId)
+            ->exists();
+    }
+
+    /**
+     * Keberadaan hutang yang merujuk PO ini (Task 9): hutang
+     * supplier lahir hanya dari penerimaan Confirmed (yang
+     * sudah mengunci lewat cek GoodsReceipt di atas) dan hutang
+     * subkon dari sertifikasi parsial pada PO yang masih Issued
+     * — cek ini menutup jalur subkon itu. Payable sengaja tanpa
+     * SoftDeletes, jadi tidak ada baris terarsip yang
+     * dikecualikan. Lookup tanpa global scope konteks ambient.
+     */
+    private function purchaseOrderHasPayable(int $purchaseOrderId): bool
+    {
+        return Payable::query()
+            ->withoutGlobalScopes()
             ->where('purchase_order_id', $purchaseOrderId)
             ->exists();
     }

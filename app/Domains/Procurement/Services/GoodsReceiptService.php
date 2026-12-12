@@ -84,9 +84,10 @@ use Illuminate\Validation\ValidationException;
  *    `confirmed` (observer generik ditekan), per baris naikkan
  *    `received_quantity` (bcadd skala 4) lalu
  *    `StockService::recordReceiptIn` dengan material/harga/
- *    RabItem/currency dari baris PO dan header PO — titik hook
- *    hutang supplier Task 9 hidup persis sesudah panggilan itu,
- *    di dalam transaksi yang sama (C-8) — terakhir evaluasi:
+ *    RabItem/currency dari baris PO dan header PO — hutang
+ *    supplier (Task 9, C-8) ditulis PayableService::
+ *    recordForGoodsReceiptLine persis sesudah panggilan itu,
+ *    di dalam transaksi yang sama — terakhir evaluasi:
  *    bila semua baris PO `received_quantity == quantity`, PO
  *    menjadi Completed dengan satu audit manual `completed`
  *    pada PO; PO parsial tetap Issued dan penerimaan sebagian
@@ -108,6 +109,7 @@ class GoodsReceiptService
         private readonly CompanyContext $companyContext,
         private readonly DocumentAttachmentService $attachmentService,
         private readonly DocumentNumberService $documentNumberService,
+        private readonly PayableService $payableService,
         private readonly PeriodLockService $periodLockService,
         private readonly StockService $stockService,
     ) {}
@@ -421,10 +423,15 @@ class GoodsReceiptService
                             $actor,
                         );
 
-                        // Task 9 (C-8): hook hutang supplier hidup
+                        // Task 9 (C-8): hutang supplier timbul
                         // persis di sini — sesudah stock-in per
                         // baris, di dalam transaksi confirm yang
-                        // sama, tanpa ensureOpen kedua.
+                        // sama, tanpa ensureOpen kedua (periode
+                        // sudah diperiksa pada received_date di
+                        // langkah 3). Kegagalan sesudah titik ini
+                        // me-rollback penerimaan, stok, dan hutang
+                        // bersama-sama.
+                        $this->payableService->recordForGoodsReceiptLine($grLine, $actor);
                     }
 
                     $this->completePurchaseOrderIfFullyReceived($lockedPurchaseOrder, $lockedPoLines, $actorId);

@@ -44,6 +44,7 @@ use App\Domains\Platform\Numbering\Filament\Resources\DocumentNumberTemplateReso
 use App\Domains\Platform\Periods\Filament\Resources\ProjectPeriodResource;
 use App\Domains\Procurement\Filament\Resources\GoodsReceiptResource;
 use App\Domains\Procurement\Filament\Resources\MaterialApprovalResource;
+use App\Domains\Procurement\Filament\Resources\PayableResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseOrderResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseRequestResource;
 use App\Domains\Procurement\Filament\Resources\StockMovementResource;
@@ -123,6 +124,7 @@ class AdminPanelProvider extends PanelProvider
                 StockMovementResource::class,
                 GoodsReceiptResource::class,
                 StockOpnameResource::class,
+                PayableResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

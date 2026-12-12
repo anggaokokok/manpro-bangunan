@@ -180,6 +180,13 @@ class PermissionCatalog
             'procurement.stock-opnames.view',
             'procurement.stock-opnames.create',
             'procurement.stock-opnames.update',
+            // Procurement (Task 9): hanya permission view hutang
+            // (list/view). Hutang tidak dibuat/diubah dari UI:
+            // ia lahir dari confirm penerimaan dan sertifikasi
+            // subkon lewat PayableService; `create`/`update`/
+            // `delete` sengaja TIDAK di-seed (pelunasan adalah
+            // domain keuangan Tahap 7).
+            'procurement.payables.view',
         ];
     }
 }
