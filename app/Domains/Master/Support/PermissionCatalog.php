@@ -90,6 +90,18 @@ class PermissionCatalog
             'engineering.rab-items.create',
             'engineering.rab-items.update',
             'engineering.rab-items.delete',
+            'engineering.schedule-tasks.view',
+            'engineering.schedule-tasks.create',
+            'engineering.schedule-tasks.update',
+            'engineering.schedule-tasks.delete',
+            'engineering.schedule-milestones.view',
+            'engineering.schedule-milestones.create',
+            'engineering.schedule-milestones.update',
+            'engineering.schedule-milestones.delete',
+            'engineering.schedule-dependencies.view',
+            'engineering.schedule-dependencies.create',
+            'engineering.schedule-dependencies.update',
+            'engineering.schedule-dependencies.delete',
         ];
     }
 }

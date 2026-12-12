@@ -10,6 +10,9 @@ use App\Domains\Contract\Filament\Resources\TenderResource;
 use App\Domains\Documents\Filament\Resources\DocumentAttachmentResource;
 use App\Domains\Engineering\Filament\Resources\RabItemResource;
 use App\Domains\Engineering\Filament\Resources\RabRevisionResource;
+use App\Domains\Engineering\Filament\Resources\ScheduleMilestoneResource;
+use App\Domains\Engineering\Filament\Resources\ScheduleTaskDependencyResource;
+use App\Domains\Engineering\Filament\Resources\ScheduleTaskResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
@@ -89,6 +92,9 @@ class AdminPanelProvider extends PanelProvider
                 TenderClarificationResource::class,
                 RabRevisionResource::class,
                 RabItemResource::class,
+                ScheduleTaskResource::class,
+                ScheduleMilestoneResource::class,
+                ScheduleTaskDependencyResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
