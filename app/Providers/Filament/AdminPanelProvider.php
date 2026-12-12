@@ -4,7 +4,12 @@ namespace App\Providers\Filament;
 
 use App\Domains\Documents\Filament\Resources\DocumentAttachmentResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
+use App\Domains\Master\Filament\Resources\ClientResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
+use App\Domains\Master\Filament\Resources\EquipmentResource;
+use App\Domains\Master\Filament\Resources\SubcontractorResource;
+use App\Domains\Master\Filament\Resources\SupplierResource;
+use App\Domains\Master\Filament\Resources\WorkerResource;
 use App\Domains\Master\Filament\Resources\RoleResource;
 use App\Domains\Master\Filament\Resources\UserResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalChainConfigResource;
@@ -55,6 +60,11 @@ class AdminPanelProvider extends PanelProvider
                 ApprovalRequestResource::class,
                 ApprovalChainConfigResource::class,
                 ApprovalDelegationResource::class,
+                ClientResource::class,
+                SupplierResource::class,
+                SubcontractorResource::class,
+                WorkerResource::class,
+                EquipmentResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
