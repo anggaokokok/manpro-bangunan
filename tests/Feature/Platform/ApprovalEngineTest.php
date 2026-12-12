@@ -8,9 +8,12 @@ use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\CreateApprovalChainConfig;
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\CreateApprovalDelegation;
+use App\Domains\Platform\Approvals\Filament\Resources\ApprovalDelegationResource;
+use App\Domains\Platform\Approvals\Filament\Resources\Pages\ListApprovalDelegations;
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\ListApprovalRequests;
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\ViewApprovalRequest;
 use App\Domains\Platform\Approvals\Models\ApprovalChainConfig;
+use App\Domains\Platform\Approvals\Models\ApprovalDelegation;
 use App\Domains\Platform\Approvals\Models\ApprovalRequest;
 use App\Domains\Platform\Approvals\Models\ApprovalStep;
 use App\Domains\Platform\Audit\Models\AuditLog;
@@ -332,6 +335,129 @@ class ApprovalEngineTest extends TestCase
         $request = $this->approvalService->submit(DocumentAttachment::class, $attachment->id, 'document_attachment', $site->id);
         Livewire::test(ViewApprovalRequest::class, ['record' => $request->getRouteKey()])
             ->assertOk();
+    }
+
+    public function test_branch_bound_manager_opens_delegation_list_ok_without_seeing_company_delegations(): void
+    {
+        // Regresi fix round 1/5: tabel approval_delegations tidak
+        // memiliki kolom branch_id — list untuk aktor branch-bound
+        // wajib tampil kosong (assertOk, bukan QueryException) dan
+        // policy menolak semua aksi record-level untuknya.
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $manager = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $manager->givePermissionTo('approvals.config.manage');
+
+        $delegator = User::factory()->create(['company_id' => $company->id, 'name' => 'Delegator Perusahaan A']);
+        $delegate = User::factory()->create(['company_id' => $company->id, 'name' => 'Delegate Perusahaan A']);
+        $delegation = ApprovalDelegation::query()->create([
+            'company_id' => $company->id,
+            'delegator_id' => $delegator->id,
+            'delegate_id' => $delegate->id,
+            'valid_from' => now()->subHour(),
+            'valid_to' => now()->addHour(),
+            'is_active' => true,
+        ]);
+
+        $this->assertFalse($manager->can('view', $delegation));
+        $this->assertFalse($manager->can('update', $delegation));
+        $this->assertFalse($manager->can('delete', $delegation));
+
+        $this->actingAs($manager);
+
+        // Query list tidak boleh menyentuh kolom branch_id yang
+        // tidak ada di approval_delegations (QueryException di
+        // PostgreSQL; di SQLite diam-diam menjadi literal).
+        $this->assertStringNotContainsString(
+            'branch_id',
+            ApprovalDelegationResource::getEloquentQuery()->toSql()
+        );
+
+        Livewire::test(ListApprovalDelegations::class)
+            ->assertOk()
+            ->assertDontSee('Delegate Perusahaan A');
+    }
+
+    public function test_branch_bound_manager_cannot_create_delegation(): void
+    {
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $manager = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $manager->givePermissionTo('approvals.config.manage');
+
+        $this->assertFalse($manager->can('create', ApprovalDelegation::class));
+
+        $this->actingAs($manager);
+
+        Livewire::test(CreateApprovalDelegation::class)
+            ->assertForbidden();
+
+        $this->assertDatabaseCount('approval_delegations', 0);
+    }
+
+    public function test_company_level_manager_manages_own_company_delegations_only(): void
+    {
+        $companyA = Company::factory()->create();
+        $companyB = Company::factory()->create();
+        $manager = User::factory()->create(['company_id' => $companyA->id, 'branch_id' => null]);
+        $manager->givePermissionTo('approvals.config.manage');
+
+        $delegatorA = User::factory()->create(['company_id' => $companyA->id, 'name' => 'Delegator Perusahaan A']);
+        $delegateA = User::factory()->create(['company_id' => $companyA->id, 'name' => 'Delegate Perusahaan A']);
+        $delegationA = ApprovalDelegation::query()->create([
+            'company_id' => $companyA->id,
+            'delegator_id' => $delegatorA->id,
+            'delegate_id' => $delegateA->id,
+            'valid_from' => now()->subHour(),
+            'valid_to' => now()->addHour(),
+            'is_active' => true,
+        ]);
+
+        $delegatorB = User::factory()->create(['company_id' => $companyB->id, 'name' => 'Delegator Perusahaan B']);
+        $delegateB = User::factory()->create(['company_id' => $companyB->id, 'name' => 'Delegate Perusahaan B']);
+        $delegationB = ApprovalDelegation::query()->create([
+            'company_id' => $companyB->id,
+            'delegator_id' => $delegatorB->id,
+            'delegate_id' => $delegateB->id,
+            'valid_from' => now()->subHour(),
+            'valid_to' => now()->addHour(),
+            'is_active' => true,
+        ]);
+
+        $this->assertTrue($manager->can('view', $delegationA));
+        $this->assertTrue($manager->can('update', $delegationA));
+        $this->assertTrue($manager->can('delete', $delegationA));
+        $this->assertTrue($manager->can('create', ApprovalDelegation::class));
+        $this->assertFalse($manager->can('view', $delegationB));
+        $this->assertFalse($manager->can('update', $delegationB));
+        $this->assertFalse($manager->can('delete', $delegationB));
+
+        $this->actingAs($manager);
+
+        Livewire::test(ListApprovalDelegations::class)
+            ->assertOk()
+            ->assertSee('Delegate Perusahaan A')
+            ->assertDontSee('Delegate Perusahaan B');
+
+        $newDelegate = User::factory()->create(['company_id' => $companyA->id]);
+        Livewire::test(CreateApprovalDelegation::class)
+            ->assertOk()
+            ->fillForm([
+                'company_id' => $companyA->id,
+                'delegator_id' => $delegatorA->id,
+                'delegate_id' => $newDelegate->id,
+                'valid_from' => now()->subHour(),
+                'valid_to' => now()->addHour(),
+                'is_active' => true,
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $this->assertDatabaseHas('approval_delegations', [
+            'company_id' => $companyA->id,
+            'delegator_id' => $delegatorA->id,
+            'delegate_id' => $newDelegate->id,
+        ]);
     }
 
     /**

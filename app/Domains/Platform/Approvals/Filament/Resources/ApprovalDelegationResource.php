@@ -32,9 +32,13 @@ class ApprovalDelegationResource extends Resource
     protected static ?string $model = ApprovalDelegation::class;
 
     /**
-     * Daftar mengikuti predikat ChecksCompanyBranch yang sama dengan
-     * policy: aktor platform melihat semua; aktor company-bound
-     * hanya company-nya, dan bila terikat cabang hanya cabangnya.
+     * Daftar mengikuti ApprovalDelegationPolicy (fix round 1/5):
+     * delegasi adalah objek level-company dan tabelnya tidak
+     * memiliki kolom branch_id. Aktor platform melihat semua;
+     * aktor level-company (branch_id null) hanya company-nya;
+     * aktor branch-bound selalu mendapat daftar kosong — tanpa
+     * menyaring kolom branch_id yang tidak ada (di PostgreSQL
+     * query seperti itu akan QueryException).
      */
     public static function getEloquentQuery(): Builder
     {
@@ -42,10 +46,10 @@ class ApprovalDelegationResource extends Resource
         $actor = auth()->user();
 
         if ($actor instanceof User && $actor->company_id !== null) {
-            $query->where('company_id', (int) $actor->company_id);
-
             if ($actor->branch_id !== null) {
-                $query->where('branch_id', (int) $actor->branch_id);
+                $query->whereRaw('1 = 0');
+            } else {
+                $query->where('company_id', (int) $actor->company_id);
             }
         }
 
