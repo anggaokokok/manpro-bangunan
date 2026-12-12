@@ -134,6 +134,16 @@ class PermissionCatalog
             'procurement.purchase-requests.view',
             'procurement.purchase-requests.create',
             'procurement.purchase-requests.update',
+            // Procurement (Task 2): hanya permission yang permukaannya
+            // ada di resource submittal material — view (list/view),
+            // create (halaman create lewat service), update (aksi
+            // attach sertifikat). `delete` sengaja TIDAK di-seed:
+            // tidak ada permukaan hapus submittal. Aksi submit
+            // approval digerbang approvals.requests.submit existing
+            // (policy submit resource), bukan permission baru.
+            'procurement.material-approvals.view',
+            'procurement.material-approvals.create',
+            'procurement.material-approvals.update',
         ];
     }
 }

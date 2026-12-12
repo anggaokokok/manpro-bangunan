@@ -65,8 +65,11 @@ use App\Domains\Platform\Numbering\Policies\DocumentNumberTemplatePolicy;
 use App\Domains\Platform\Periods\Models\ProjectPeriod;
 use App\Domains\Platform\Periods\Policies\ProjectPeriodPolicy;
 use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Procurement\Approvals\MaterialApprovalApprovalHandler;
+use App\Domains\Procurement\Models\MaterialApproval;
 use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
+use App\Domains\Procurement\Policies\MaterialApprovalPolicy;
 use App\Domains\Procurement\Policies\PurchaseRequestLinePolicy;
 use App\Domains\Procurement\Policies\PurchaseRequestPolicy;
 use Illuminate\Support\Facades\Gate;
@@ -119,10 +122,16 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ScheduleCurvePoint::class, ScheduleCurvePointPolicy::class);
         Gate::policy(PurchaseRequest::class, PurchaseRequestPolicy::class);
         Gate::policy(PurchaseRequestLine::class, PurchaseRequestLinePolicy::class);
+        Gate::policy(MaterialApproval::class, MaterialApprovalPolicy::class);
 
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),
+        );
+
+        app(ApprovalSubjectHandlerRegistry::class)->register(
+            MaterialApproval::class,
+            app(MaterialApprovalApprovalHandler::class),
         );
 
         if ($this->app->runningInConsole()) {
