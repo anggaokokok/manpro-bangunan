@@ -311,6 +311,15 @@ class DocumentAttachmentTest extends TestCase
         $insider = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
         $this->useCompanyContext($insider);
 
+        // Konteks se-company tidak boleh dipakai mencatat actorId
+        // company lain (actor_id audit/approved_by tetap ter-scope).
+        try {
+            $service->submit($draft->id, $foreign->id);
+            $this->fail('submit dengan actorId company lain harus AuthorizationException walau konteks se-company.');
+        } catch (\Illuminate\Auth\Access\AuthorizationException) {
+            $this->assertSame('Draft', $draft->fresh()->status);
+        }
+
         $submitted = $service->submit($draft->id, $insider->id);
         $this->assertSame('Submitted', $submitted->status);
     }

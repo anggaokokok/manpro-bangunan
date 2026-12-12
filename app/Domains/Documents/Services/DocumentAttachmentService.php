@@ -4,6 +4,7 @@ namespace App\Domains\Documents\Services;
 
 use App\Domains\Documents\Exceptions\InvalidDocumentAttachmentStatusException;
 use App\Domains\Documents\Models\DocumentAttachment;
+use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Numbering\Services\DocumentNumberService;
 use App\Domains\Platform\Support\CompanyContext;
@@ -155,7 +156,7 @@ class DocumentAttachmentService
     {
         return DB::transaction(function () use ($attachmentId, $actorId): DocumentAttachment {
             $attachment = $this->lockAttachment($attachmentId);
-            $this->assertActorWithinScope($attachment);
+            $this->assertActorWithinScope($attachment, $actorId);
 
             if ($attachment->status !== DocumentAttachment::STATUS_DRAFT) {
                 throw new DomainException('ATTACHMENT_NOT_DRAFT');
@@ -188,7 +189,7 @@ class DocumentAttachmentService
     {
         return DB::transaction(function () use ($attachmentId, $actorId): DocumentAttachment {
             $attachment = $this->lockAttachment($attachmentId);
-            $this->assertActorWithinScope($attachment);
+            $this->assertActorWithinScope($attachment, $actorId);
 
             if ($attachment->status !== DocumentAttachment::STATUS_SUBMITTED) {
                 throw InvalidDocumentAttachmentStatusException::notApprovable();
@@ -228,7 +229,7 @@ class DocumentAttachmentService
 
         return DB::transaction(function () use ($attachmentId, $actorId, $reason): DocumentAttachment {
             $attachment = $this->lockAttachment($attachmentId);
-            $this->assertActorWithinScope($attachment);
+            $this->assertActorWithinScope($attachment, $actorId);
 
             if ($attachment->status !== DocumentAttachment::STATUS_SUBMITTED) {
                 throw InvalidDocumentAttachmentStatusException::notRejectable();
@@ -269,8 +270,8 @@ class DocumentAttachmentService
 
             $old = $this->lockAttachment($oldAttachmentId);
             $new = $this->lockAttachment($newAttachmentId);
-            $this->assertActorWithinScope($old);
-            $this->assertActorWithinScope($new);
+            $this->assertActorWithinScope($old, $actorId);
+            $this->assertActorWithinScope($new, $actorId);
 
             if (! in_array($old->status, [DocumentAttachment::STATUS_SUBMITTED, DocumentAttachment::STATUS_APPROVED], true)) {
                 throw new DomainException('ATTACHMENT_NOT_SUPERSEDABLE');
@@ -337,31 +338,55 @@ class DocumentAttachmentService
      * aktor branch-bound untuk attachment cabangnya tetap lolos
      * pemeriksaan di sini.
      *
-     * @throws AuthorizationException Bila aktor konteks tidak ada atau di luar scope lampiran
+     * Selain aktor konteks, $actorId eksplisit (yang dicatat sebagai
+     * actor_id audit dan approved_by) juga wajib ditemukan dan berada
+     * dalam scope yang sama — konteks se-company tidak boleh dipakai
+     * untuk mencatat aktor company lain. Lookup aktor eksplisit
+     * melewati BranchScope (pola findActor ApprovalService): BranchScope
+     * konteks pemanggil tidak boleh menyembunyikan aktor yang sah.
+     *
+     * @throws AuthorizationException Bila aktor konteks tidak ada, aktor eksplisit tidak ditemukan, atau salah satu di luar scope lampiran
      */
-    private function assertActorWithinScope(DocumentAttachment $attachment): void
+    private function assertActorWithinScope(DocumentAttachment $attachment, int $actorId): void
     {
-        $actor = $this->companyContext->user();
+        $contextActor = $this->companyContext->user();
 
-        if ($actor === null) {
+        if ($contextActor === null) {
             throw new AuthorizationException('Aksi lampiran memerlukan aktor pada CompanyContext.');
         }
 
+        if (! $this->isActorWithinScope($contextActor, $attachment)) {
+            throw new AuthorizationException('Aktor berada di luar scope company/branch lampiran.');
+        }
+
+        /** @var ?User $explicitActor */
+        $explicitActor = User::query()->withoutGlobalScopes()->find($actorId);
+
+        if ($explicitActor === null || ! $this->isActorWithinScope($explicitActor, $attachment)) {
+            throw new AuthorizationException('Aktor berada di luar scope company/branch lampiran.');
+        }
+    }
+
+    /**
+     * Formula scope attachment: platform (company_id null) selalu lolos;
+     * selain itu company wajib sama dan (branch_id lampiran null ATAU
+     * branch_id aktor null ATAU keduanya sama).
+     */
+    private function isActorWithinScope(User $actor, DocumentAttachment $attachment): bool
+    {
         if ($actor->company_id === null) {
-            return;
+            return true;
         }
 
         if ((int) $actor->company_id !== (int) $attachment->company_id) {
-            throw new AuthorizationException('Aktor berada di luar scope company/branch lampiran.');
+            return false;
         }
 
         if ($actor->branch_id === null || $attachment->branch_id === null) {
-            return;
+            return true;
         }
 
-        if ((int) $actor->branch_id !== (int) $attachment->branch_id) {
-            throw new AuthorizationException('Aktor berada di luar scope company/branch lampiran.');
-        }
+        return (int) $actor->branch_id === (int) $attachment->branch_id;
     }
 
     /**
