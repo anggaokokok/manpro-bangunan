@@ -28,8 +28,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * `rab_item_id` hanya jejak alokasi pemakaian ke pekerjaan: terisi
  * pada movement masuk dari baris PO ber-RabItem dan wajib pada
  * movement keluar manual; bukan dimensi pool valuasi.
- * `goods_receipt_line_id` dibuat tanpa FK penutup pada Task 6
- * (tabel penerimaan lahir Task 7; FK menyusul di Task 7).
+ * `goods_receipt_line_id` lahir tanpa FK pada Task 6 dan ditutup
+ * FK penutup Task 7 ke `goods_receipt_lines.id` (C-3) sesudah tabel
+ * penerimaan lahir.
  *
  * Scope mengikuti semantik entitas baru: model sengaja tidak
  * memakai $branchScoped, sehingga BranchScope strict tidak

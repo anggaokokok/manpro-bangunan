@@ -66,12 +66,16 @@ use App\Domains\Platform\Periods\Models\ProjectPeriod;
 use App\Domains\Platform\Periods\Policies\ProjectPeriodPolicy;
 use App\Domains\Platform\Support\CompanyContext;
 use App\Domains\Procurement\Approvals\MaterialApprovalApprovalHandler;
+use App\Domains\Procurement\Models\GoodsReceipt;
+use App\Domains\Procurement\Models\GoodsReceiptLine;
 use App\Domains\Procurement\Models\MaterialApproval;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
 use App\Domains\Procurement\Models\StockMovement;
+use App\Domains\Procurement\Policies\GoodsReceiptLinePolicy;
+use App\Domains\Procurement\Policies\GoodsReceiptPolicy;
 use App\Domains\Procurement\Policies\MaterialApprovalPolicy;
 use App\Domains\Procurement\Policies\PurchaseOrderLinePolicy;
 use App\Domains\Procurement\Policies\PurchaseOrderPolicy;
@@ -132,6 +136,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(PurchaseOrder::class, PurchaseOrderPolicy::class);
         Gate::policy(PurchaseOrderLine::class, PurchaseOrderLinePolicy::class);
         Gate::policy(StockMovement::class, StockMovementPolicy::class);
+        Gate::policy(GoodsReceipt::class, GoodsReceiptPolicy::class);
+        Gate::policy(GoodsReceiptLine::class, GoodsReceiptLinePolicy::class);
 
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,

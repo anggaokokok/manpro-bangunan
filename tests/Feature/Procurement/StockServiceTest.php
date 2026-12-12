@@ -13,6 +13,8 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Models\AuditLog;
 use App\Domains\Platform\Periods\Models\ProjectPeriod;
 use App\Domains\Procurement\Filament\Resources\Pages\CreateStockMovement;
+use App\Domains\Procurement\Models\GoodsReceipt;
+use App\Domains\Procurement\Models\GoodsReceiptLine;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\StockMovement;
@@ -39,25 +41,28 @@ class StockServiceTest extends TestCase
 
         // Dua penerimaan se-pool lewat recordReceiptIn (pintu yang sama yang
         // dipakai Task 7): 10.0000 @ '100.00' lalu 10.0000 @ '200.00', IDR.
-        // goods_receipt_line_id/goodsReceiptId integer arbitrer pada task ini
-        // (FK-nya menyusul Task 7 — lihat Step 1 brief).
+        // Sejak Task 7 FK goods_receipt_line_id aktif (C-3), fixture memakai
+        // baris penerimaan nyata dari factory Task 7; maksud assertion
+        // tautan receiptnya utuh (id baris penerimaan tersimpan apa adanya).
+        $firstLine = $this->receiptLine($company, $branch, $project, $poLine);
+        $secondLine = $this->receiptLine($company, $branch, $project, $poLine);
         $first = $service->recordReceiptIn(
             (int) $project->id, (int) $material->id, null,
             '10.0000', '100.00', 'IDR', '2026-03-05',
-            (int) $poLine->id, 99001, 99002, $actor,
+            (int) $poLine->id, (int) $firstLine->id, (int) $firstLine->goods_receipt_id, $actor,
         );
         $service->recordReceiptIn(
             (int) $project->id, (int) $material->id, null,
             '10.0000', '200.00', 'IDR', '2026-03-06',
-            (int) $poLine->id, 99003, 99002, $actor,
+            (int) $poLine->id, (int) $secondLine->id, (int) $secondLine->goods_receipt_id, $actor,
         );
 
         $this->assertSame(StockMovement::TYPE_IN, $first->type);
         $this->assertSame('100.0000', (string) $first->unit_cost);
         $this->assertSame('App\Domains\Procurement\Models\GoodsReceipt', $first->source_type);
-        $this->assertSame(99002, (int) $first->source_id);
+        $this->assertSame((int) $firstLine->goods_receipt_id, (int) $first->source_id);
         $this->assertSame((int) $poLine->id, (int) $first->purchase_order_line_id);
-        $this->assertSame(99001, (int) $first->goods_receipt_line_id);
+        $this->assertSame((int) $firstLine->id, (int) $first->goods_receipt_line_id);
         $this->assertNull($first->rab_item_id);
         $this->assertSame((int) $actor->id, (int) $first->created_by);
 
@@ -110,15 +115,17 @@ class StockServiceTest extends TestCase
         // Pool IDR terisi 10 @ 100; pool USD terisi 10 @ 10 — averageCost dan
         // onHandQuantity per currency tidak saling menular, dan issue USD
         // menolak bila saldo pool USD tidak cukup walau pool IDR besar.
+        $idrLine = $this->receiptLine($company, $branch, $project, $poLine);
+        $usdLine = $this->receiptLine($company, $branch, $project, $poLine);
         $service->recordReceiptIn(
             (int) $project->id, (int) $material->id, null,
             '10.0000', '100.00', 'IDR', '2026-03-05',
-            (int) $poLine->id, 99011, 99012, $actor,
+            (int) $poLine->id, (int) $idrLine->id, (int) $idrLine->goods_receipt_id, $actor,
         );
         $service->recordReceiptIn(
             (int) $project->id, (int) $material->id, null,
             '10.0000', '10.00', 'USD', '2026-03-05',
-            (int) $poLine->id, 99013, 99012, $actor,
+            (int) $poLine->id, (int) $usdLine->id, (int) $usdLine->goods_receipt_id, $actor,
         );
 
         $this->assertSame('10.0000', $service->onHandQuantity((int) $project->id, (int) $material->id, 'IDR'));
@@ -172,10 +179,11 @@ class StockServiceTest extends TestCase
         $service = app(StockService::class);
         $poLine = $this->purchaseOrderLine($company, $branch, $project, $material);
 
+        $receiptLine = $this->receiptLine($company, $branch, $project, $poLine);
         $service->recordReceiptIn(
             (int) $project->id, (int) $material->id, null,
             '10.0000', '100.00', 'IDR', '2026-03-05',
-            (int) $poLine->id, 99021, 99022, $actor,
+            (int) $poLine->id, (int) $receiptLine->id, (int) $receiptLine->goods_receipt_id, $actor,
         );
 
         $payload = fn (array $overrides = []): array => $this->issuePayload($project, $material, $rabItem, array_merge([
@@ -287,10 +295,11 @@ class StockServiceTest extends TestCase
         $service = app(StockService::class);
         $poLine = $this->purchaseOrderLine($company, $branch, $project, $material);
 
+        $receiptLine = $this->receiptLine($company, $branch, $project, $poLine);
         $service->recordReceiptIn(
             (int) $project->id, (int) $material->id, null,
             '10.0000', '100.00', 'IDR', '2026-03-05',
-            (int) $poLine->id, 99031, 99032, $actor,
+            (int) $poLine->id, (int) $receiptLine->id, (int) $receiptLine->goods_receipt_id, $actor,
         );
 
         // Adjustment -3 dinilai dari averageCost pemanggil (100.0000);
@@ -409,10 +418,11 @@ class StockServiceTest extends TestCase
         $this->openPeriod($company, $branch, $project, 2026, 3);
         $service = app(StockService::class);
         $poLine = $this->purchaseOrderLine($company, $branch, $project, $material);
+        $receiptLine = $this->receiptLine($company, $branch, $project, $poLine);
         $service->recordReceiptIn(
             (int) $project->id, (int) $material->id, null,
             '10.0000', '100.00', 'IDR', '2026-03-05',
-            (int) $poLine->id, 99041, 99042, $actor,
+            (int) $poLine->id, (int) $receiptLine->id, (int) $receiptLine->goods_receipt_id, $actor,
         );
 
         $this->get('/admin/stock-movements')->assertOk();
@@ -488,6 +498,28 @@ class StockServiceTest extends TestCase
         ]);
 
         return $this->rabItemForProject($company, $branch, $otherProject, $unit);
+    }
+
+    /**
+     * Baris penerimaan nyata (factory Task 7) untuk rujukan
+     * goods_receipt_line_id movement masuk: header Draft baru per
+     * baris agar FK stock_movements.goods_receipt_line_id (C-3)
+     * terpenuhi relasi nyata, bukan integer arbitrer Task 6.
+     */
+    private function receiptLine(Company $company, Branch $branch, Project $project, PurchaseOrderLine $poLine): GoodsReceiptLine
+    {
+        $goodsReceipt = GoodsReceipt::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'project_id' => $project->id, 'purchase_order_id' => $poLine->purchase_order_id,
+            'received_date' => '2026-03-05',
+        ]);
+
+        return GoodsReceiptLine::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'goods_receipt_id' => $goodsReceipt->id,
+            'purchase_order_line_id' => $poLine->id,
+            'quantity' => '10.0000',
+        ]);
     }
 
     /**

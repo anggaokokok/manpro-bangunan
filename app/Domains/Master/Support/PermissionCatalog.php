@@ -160,6 +160,16 @@ class PermissionCatalog
             // append-only tidak punya jalur ubah/hapus.
             'procurement.stock-movements.view',
             'procurement.stock-movements.create',
+            // Procurement (Task 7): hanya permission yang permukaannya
+            // ada di resource penerimaan — view (list/view), create
+            // (halaman create lewat service), update (edit baris Draft
+            // + aksi attach surat jalan/confirm). `delete` sengaja
+            // TIDAK di-seed: tidak ada permukaan hapus penerimaan.
+            // Aksi lifecycle digerbang permission update + scope strict
+            // service/policy (pola transmittal), bukan permission baru.
+            'procurement.goods-receipts.view',
+            'procurement.goods-receipts.create',
+            'procurement.goods-receipts.update',
         ];
     }
 }

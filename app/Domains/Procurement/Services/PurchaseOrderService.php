@@ -16,6 +16,7 @@ use App\Domains\Platform\Numbering\Services\DocumentNumberService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Procurement\Models\GoodsReceipt;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\PurchaseRequest;
@@ -77,9 +78,13 @@ use Illuminate\Validation\ValidationException;
  * non-Draft).
  *
  * `cancel()` bertahap per lahirnya tabel (Interfaces Task 4
- * mengikat): pada tahap ini hanya dari Draft boleh; dari Issued
- * (Task 7 menambah cek GoodsReceipt, Task 9 cek Payable pada
- * method yang sama), Completed, atau Cancelled selalu
+ * mengikat, diperluas Task 7): dari Draft boleh (pola Task 4);
+ * dari Issued kini boleh SELAMA belum ada GoodsReceipt yang
+ * merujuk PO ini — keberadaan penerimaan (Draft maupun Confirmed)
+ * menolak dengan `PURCHASE_ORDER_NOT_CANCELLABLE`, karena stok
+ * mungkin sudah masuk dan penerimaan Draft tidak boleh yatim di
+ * bawah PO yang dibatalkan. Cek Payable menyusul Task 9 pada
+ * method yang sama. Completed dan Cancelled selalu
  * `PURCHASE_ORDER_NOT_CANCELLABLE`. Efek Cancelled + tepat satu
  * audit manual `cancelled`; nomor yang sudah terbit tidak pernah
  * dipakai ulang.
@@ -540,11 +545,11 @@ class PurchaseOrderService
     }
 
     /**
-     * Batalkan PO. Pada tahap Task 4 hanya dari Draft boleh;
-     * dari Issued (cek GoodsReceipt menyusul Task 7, cek Payable
-     * menyusul Task 9 pada method yang sama), Completed, atau
-     * Cancelled selalu `PURCHASE_ORDER_NOT_CANCELLABLE`. Tepat
-     * satu audit manual `cancelled`.
+     * Batalkan PO. Dari Draft boleh; dari Issued boleh selama
+     * belum ada GoodsReceipt (Task 7; cek Payable menyusul Task 9
+     * pada method yang sama); dari Completed atau Cancelled
+     * selalu `PURCHASE_ORDER_NOT_CANCELLABLE`. Tepat satu audit
+     * manual `cancelled`.
      *
      * @throws AuthorizationException Bila aktor di luar scope strict header
      * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NOT_CANCELLABLE
@@ -707,17 +712,41 @@ class PurchaseOrderService
     }
 
     /**
-     * Aturan cancel tahap Task 4: hanya Draft. Perluasan cek
-     * GoodsReceipt (Task 7) dan Payable (Task 9) hidup pada
-     * `cancel()` yang sama di task masing-masing.
+     * Aturan cancel bertahap: Draft selalu boleh (pola Task 4);
+     * Issued boleh selama belum ada GoodsReceipt yang merujuk PO
+     * ini (perluasan Task 7 — penerimaan Draft maupun Confirmed
+     * sama-sama mengunci); Completed dan Cancelled selalu
+     * ditolak. Cek Payable (Task 9) hidup pada `cancel()` yang
+     * sama di tasknya.
      *
      * @throws DomainException PURCHASE_ORDER_NOT_CANCELLABLE
      */
     private function assertCancellable(PurchaseOrder $purchaseOrder): void
     {
-        if ($purchaseOrder->status !== PurchaseOrder::STATUS_DRAFT) {
-            throw new DomainException('PURCHASE_ORDER_NOT_CANCELLABLE');
+        if ($purchaseOrder->status === PurchaseOrder::STATUS_DRAFT) {
+            return;
         }
+
+        if ($purchaseOrder->status === PurchaseOrder::STATUS_ISSUED
+            && ! $this->purchaseOrderHasGoodsReceipt((int) $purchaseOrder->id)) {
+            return;
+        }
+
+        throw new DomainException('PURCHASE_ORDER_NOT_CANCELLABLE');
+    }
+
+    /**
+     * Keberadaan penerimaan tidak terarsip yang merujuk PO ini
+     * (Draft maupun Confirmed): keduanya mengunci cancel dari
+     * Issued. Lookup tanpa global scope konteks ambient.
+     */
+    private function purchaseOrderHasGoodsReceipt(int $purchaseOrderId): bool
+    {
+        return GoodsReceipt::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('purchase_order_id', $purchaseOrderId)
+            ->exists();
     }
 
     /**

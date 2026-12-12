@@ -42,6 +42,7 @@ use App\Domains\Platform\Audit\Filament\Resources\AuditLogResource;
 use App\Domains\Platform\Http\Middleware\SetCompanyContext;
 use App\Domains\Platform\Numbering\Filament\Resources\DocumentNumberTemplateResource;
 use App\Domains\Platform\Periods\Filament\Resources\ProjectPeriodResource;
+use App\Domains\Procurement\Filament\Resources\GoodsReceiptResource;
 use App\Domains\Procurement\Filament\Resources\MaterialApprovalResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseOrderResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseRequestResource;
@@ -119,6 +120,7 @@ class AdminPanelProvider extends PanelProvider
                 MaterialApprovalResource::class,
                 PurchaseOrderResource::class,
                 StockMovementResource::class,
+                GoodsReceiptResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

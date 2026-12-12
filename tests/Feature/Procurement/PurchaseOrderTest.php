@@ -892,15 +892,13 @@ class PurchaseOrderTest extends TestCase
         $this->assertSame($issuedNumber, $issued->fresh()->number);
         $this->assertSame(1, $this->purchaseOrderRegistryCount());
 
-        // Cancel dari Issued pada tahap ini -> PURCHASE_ORDER_NOT_CANCELLABLE
-        // (aturan Issued lengkap dipin Task 7/9 sesuai staging Interfaces).
-        try {
-            $service->cancel($issued->id, $actor);
-            $this->fail('Cancel dari Issued pada tahap ini harus PURCHASE_ORDER_NOT_CANCELLABLE.');
-        } catch (DomainException $e) {
-            $this->assertSame('PURCHASE_ORDER_NOT_CANCELLABLE', $e->getMessage());
-        }
-        $this->assertSame('Issued', $issued->fresh()->status);
+        // Cancel dari Issued: staging Task 4 selesai di Task 7 — PO
+        // Issued tanpa GoodsReceipt kini dapat di-cancel (aturan lengkap
+        // termasuk penguncian oleh penerimaan dipin
+        // GoodsReceiptTest::test_issued_po_cancel_rule_completed_with_receipts).
+        $cancelledIssued = $service->cancel($issued->id, $actor);
+        $this->assertSame('Cancelled', $cancelledIssued->status);
+        $this->assertSame($issuedNumber, $cancelledIssued->fresh()->number);
 
         // Cancel dari Draft berhasil menjadi Cancelled dengan satu audit
         // manual `cancelled` (observer generik ditekan).
