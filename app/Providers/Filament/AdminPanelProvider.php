@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Domains\Contract\Filament\Resources\ContractAmendmentResource;
 use App\Domains\Contract\Filament\Resources\ContractResource;
 use App\Domains\Contract\Filament\Resources\ProjectResource;
 use App\Domains\Contract\Filament\Resources\TenderBidResource;
@@ -90,6 +91,7 @@ class AdminPanelProvider extends PanelProvider
                 WorkItemResource::class,
                 ProjectResource::class,
                 ContractResource::class,
+                ContractAmendmentResource::class,
                 TenderResource::class,
                 TenderBidResource::class,
                 TenderClarificationResource::class,

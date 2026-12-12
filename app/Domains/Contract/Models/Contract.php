@@ -25,10 +25,9 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * withinScope strict lewat ContractService/ContractPolicy.
  *
  * `value` adalah nilai kontrak ASAL dan tidak pernah ditulis ulang;
- * VO (Task 12) tidak menulis kolom ini. `currentValue()` pada tahap
- * ini diturunkan dari `value` saja; Task 12 memperluasnya menjadi
- * value + jumlah change_amount amendment Approved dengan signature
- * yang sama persis.
+ * VO (Task 12) tidak menulis kolom ini. `currentValue()` diturunkan
+ * dari `value` + jumlah change_amount amendment Approved (Task 12,
+ * signature sama persis dengan Task 3).
  *
  * Kontrak tidak memiliki approval chain sendiri (tidak ada di gate
  * §5.3); VO memakai chain rab_revision pada Task 12.
@@ -93,13 +92,22 @@ class Contract extends Model
     }
 
     /**
-     * Nilai kini kontrak. Pada tahap ini (tabel amendment belum ada)
-     * sama dengan nilai asal; Task 12 menambah jumlah change_amount
-     * amendment Approved tanpa mengganti nama/signature method ini.
+     * Nilai kini kontrak: nilai asal + jumlah change_amount seluruh
+     * amendment Approved kontrak ini (Task 12; signature sama dengan
+     * Task 3). `value` asal tidak pernah ditulis ulang oleh VO.
+     * Kontrak tanpa amendment Approved berperilaku persis Task 3
+     * (sama dengan nilai asal). Penjumlahan bcmath per baris tanpa
+     * float pada skala 2.
      */
     public function currentValue(): string
     {
-        return bcadd((string) ($this->value ?? '0'), '0', 2);
+        $total = bcadd((string) ($this->value ?? '0'), '0', 2);
+
+        foreach ($this->amendments()->where('status', ContractAmendment::STATUS_APPROVED)->get() as $amendment) {
+            $total = bcadd($total, bcadd((string) $amendment->change_amount, '0', 2), 2);
+        }
+
+        return bcadd($total, '0', 2);
     }
 
     /**

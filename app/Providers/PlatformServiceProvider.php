@@ -3,12 +3,14 @@
 namespace App\Providers;
 
 use App\Domains\Contract\Models\Contract;
+use App\Domains\Contract\Models\ContractAmendment;
 use App\Domains\Contract\Models\ContractGuarantee;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Contract\Models\Tender;
 use App\Domains\Contract\Models\TenderBid;
 use App\Domains\Contract\Models\TenderClarification;
 use App\Domains\Contract\Models\TenderParticipant;
+use App\Domains\Contract\Policies\ContractAmendmentPolicy;
 use App\Domains\Contract\Policies\ContractGuaranteePolicy;
 use App\Domains\Contract\Policies\ContractPolicy;
 use App\Domains\Contract\Policies\ProjectPolicy;
@@ -89,6 +91,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ApprovalDelegation::class, ApprovalDelegationPolicy::class);
         Gate::policy(Project::class, ProjectPolicy::class);
         Gate::policy(Contract::class, ContractPolicy::class);
+        Gate::policy(ContractAmendment::class, ContractAmendmentPolicy::class);
         Gate::policy(ContractGuarantee::class, ContractGuaranteePolicy::class);
         Gate::policy(Tender::class, TenderPolicy::class);
         Gate::policy(TenderParticipant::class, TenderParticipantPolicy::class);

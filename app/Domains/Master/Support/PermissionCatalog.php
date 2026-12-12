@@ -78,6 +78,14 @@ class PermissionCatalog
             'contract.contracts.create',
             'contract.contracts.update',
             'contract.contracts.delete',
+            // Amendment (Task 12): hanya permission yang permukaannya
+            // ada di resource — view (list), create (halaman create
+            // lewat service), delete (aksi hapus baris non-final).
+            // `update` sengaja TIDAK di-seed: tidak ada form edit
+            // amendment pada Task 12 (preflight C-12).
+            'contract.amendments.view',
+            'contract.amendments.create',
+            'contract.amendments.delete',
             'contract.tenders.view',
             'contract.tenders.create',
             'contract.tenders.update',
