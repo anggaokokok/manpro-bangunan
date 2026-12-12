@@ -41,6 +41,7 @@ use App\Domains\Engineering\Policies\ScheduleMilestonePolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskDependencyPolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskPolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskRabAllocationPolicy;
+use App\Domains\Field\Approvals\OpnamePeriodApprovalHandler;
 use App\Domains\Field\Models\DailyReport;
 use App\Domains\Field\Models\OpnamePeriod;
 use App\Domains\Field\Models\ProgressEntry;
@@ -156,11 +157,6 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(DailyReport::class, DailyReportPolicy::class);
         Gate::policy(ProgressEntry::class, ProgressEntryPolicy::class);
         Gate::policy(OpnamePeriod::class, OpnamePeriodPolicy::class);
-        // Handler subjek `opname_period` (finalisasi approval)
-        // sengaja belum didaftarkan di task ini — didaftarkan
-        // Task 5 Tahap 5; approval yang diputuskan sebelum itu
-        // hanya menyelesaikan ApprovalRequest.
-
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),
@@ -169,6 +165,11 @@ class PlatformServiceProvider extends ServiceProvider
         app(ApprovalSubjectHandlerRegistry::class)->register(
             MaterialApproval::class,
             app(MaterialApprovalApprovalHandler::class),
+        );
+
+        app(ApprovalSubjectHandlerRegistry::class)->register(
+            OpnamePeriod::class,
+            app(OpnamePeriodApprovalHandler::class),
         );
 
         if ($this->app->runningInConsole()) {
