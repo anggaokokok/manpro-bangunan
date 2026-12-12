@@ -42,7 +42,9 @@ use App\Domains\Engineering\Policies\ScheduleTaskDependencyPolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskPolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskRabAllocationPolicy;
 use App\Domains\Field\Models\DailyReport;
+use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Field\Policies\DailyReportPolicy;
+use App\Domains\Field\Policies\ProgressEntryPolicy;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Role;
@@ -150,6 +152,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(StockOpnameLine::class, StockOpnameLinePolicy::class);
         Gate::policy(Payable::class, PayablePolicy::class);
         Gate::policy(DailyReport::class, DailyReportPolicy::class);
+        Gate::policy(ProgressEntry::class, ProgressEntryPolicy::class);
 
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,

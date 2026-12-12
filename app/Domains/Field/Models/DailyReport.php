@@ -144,4 +144,15 @@ class DailyReport extends Model
     {
         return $this->hasMany(EquipmentEntry::class)->orderBy('id');
     }
+
+    /**
+     * Pencatatan progres per RabItem di bawah laporan ini
+     * (Task 2 Tahap 5), terurut id pembuatan.
+     *
+     * @return HasMany<ProgressEntry, $this>
+     */
+    public function progressEntries(): HasMany
+    {
+        return $this->hasMany(ProgressEntry::class)->orderBy('id');
+    }
 }

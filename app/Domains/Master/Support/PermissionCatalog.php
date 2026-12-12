@@ -198,6 +198,17 @@ class PermissionCatalog
             'field.daily-reports.view',
             'field.daily-reports.create',
             'field.daily-reports.update',
+            // Field (Task 2 Tahap 5): hanya permission yang
+            // permukaannya ada di resource pencatatan progres —
+            // view (list/view), create (halaman create lewat
+            // service), update (edit Draft; gate Task 3
+            // menambahkan attach bukti di gerbang yang sama).
+            // `delete` sengaja TIDAK di-seed: tidak ada
+            // permukaan hapus entry (koreksi lewat updateDraft
+            // selagi Draft).
+            'field.progress-entries.view',
+            'field.progress-entries.create',
+            'field.progress-entries.update',
         ];
     }
 }
