@@ -8,6 +8,8 @@ use App\Domains\Contract\Filament\Resources\TenderBidResource;
 use App\Domains\Contract\Filament\Resources\TenderClarificationResource;
 use App\Domains\Contract\Filament\Resources\TenderResource;
 use App\Domains\Documents\Filament\Resources\DocumentAttachmentResource;
+use App\Domains\Engineering\Filament\Resources\RabItemResource;
+use App\Domains\Engineering\Filament\Resources\RabRevisionResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
@@ -85,6 +87,8 @@ class AdminPanelProvider extends PanelProvider
                 TenderResource::class,
                 TenderBidResource::class,
                 TenderClarificationResource::class,
+                RabRevisionResource::class,
+                RabItemResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

@@ -82,6 +82,14 @@ class PermissionCatalog
             'contract.tenders.create',
             'contract.tenders.update',
             'contract.tenders.delete',
+            'engineering.rab-revisions.view',
+            'engineering.rab-revisions.create',
+            'engineering.rab-revisions.update',
+            'engineering.rab-revisions.delete',
+            'engineering.rab-items.view',
+            'engineering.rab-items.create',
+            'engineering.rab-items.update',
+            'engineering.rab-items.delete',
         ];
     }
 }

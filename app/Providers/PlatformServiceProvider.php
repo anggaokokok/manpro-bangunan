@@ -18,6 +18,10 @@ use App\Domains\Contract\Policies\TenderParticipantPolicy;
 use App\Domains\Contract\Policies\TenderPolicy;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Policies\DocumentAttachmentPolicy;
+use App\Domains\Engineering\Models\RabItem;
+use App\Domains\Engineering\Models\RabRevision;
+use App\Domains\Engineering\Policies\RabItemPolicy;
+use App\Domains\Engineering\Policies\RabRevisionPolicy;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Role;
@@ -79,6 +83,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(TenderParticipant::class, TenderParticipantPolicy::class);
         Gate::policy(TenderBid::class, TenderBidPolicy::class);
         Gate::policy(TenderClarification::class, TenderClarificationPolicy::class);
+        Gate::policy(RabRevision::class, RabRevisionPolicy::class);
+        Gate::policy(RabItem::class, RabItemPolicy::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([BackupCommand::class, RestoreTestCommand::class]);
