@@ -13,6 +13,8 @@ use App\Domains\Master\Filament\Resources\SubcontractorResource;
 use App\Domains\Master\Filament\Resources\SupplierResource;
 use App\Domains\Master\Filament\Resources\UnitResource;
 use App\Domains\Master\Filament\Resources\WorkerResource;
+use App\Domains\Master\Filament\Resources\WorkItemCategoryResource;
+use App\Domains\Master\Filament\Resources\WorkItemResource;
 use App\Domains\Master\Filament\Resources\RoleResource;
 use App\Domains\Master\Filament\Resources\UserResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalChainConfigResource;
@@ -71,6 +73,8 @@ class AdminPanelProvider extends PanelProvider
                 UnitResource::class,
                 MaterialCategoryResource::class,
                 MaterialResource::class,
+                WorkItemCategoryResource::class,
+                WorkItemResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

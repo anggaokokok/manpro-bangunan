@@ -61,6 +61,14 @@ class PermissionCatalog
             'master.materials.update',
             'master.materials.delete',
             'master.materials.set_criticality',
+            'master.work-item-categories.view',
+            'master.work-item-categories.create',
+            'master.work-item-categories.update',
+            'master.work-item-categories.delete',
+            'master.work-items.view',
+            'master.work-items.create',
+            'master.work-items.update',
+            'master.work-items.delete',
         ];
     }
 }
