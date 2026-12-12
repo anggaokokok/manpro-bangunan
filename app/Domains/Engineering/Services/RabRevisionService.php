@@ -588,11 +588,12 @@ class RabRevisionService
     }
 
     /**
-     * Finalisasi penolakan: revisi kembali ke Draft dengan
-     * rejection_reason tersimpan (ruling dispatch Task 6 — revisi
-     * dapat diedit dan diajukan ulang; teks brief semula menetapkan
-     * status Rejected), satu baris audit manual `rejected`, observer
-     * generik ditekan. Hanya dipanggil handler approval.
+     * Finalisasi penolakan: revisi → Rejected dengan
+     * rejection_reason tersimpan (semantik brief Task 6; ruling
+     * koreksi Oscar pra-review menarik parafrase dispatch yang
+     * menyebut Draft), satu baris audit manual `rejected`, observer
+     * generik ditekan. Revisi Rejected dapat diajukan ulang lewat
+     * submitForApproval. Hanya dipanggil handler approval.
      *
      * @throws DomainException RAB_REVISION_NOT_SUBMITTED Bila status revisi bukan Submitted
      * @throws ValidationException Bila alasan kosong
@@ -625,7 +626,7 @@ class RabRevisionService
 
                     $this->assertSubmitted($locked);
 
-                    $locked->status = RabRevision::STATUS_DRAFT;
+                    $locked->status = RabRevision::STATUS_REJECTED;
                     $locked->rejection_reason = $trimmedReason;
                     $locked->suppressNextAuditLog();
                     $locked->save();
@@ -633,7 +634,7 @@ class RabRevisionService
                     $this->writeAudit($locked, 'rejected', [
                         'status' => RabRevision::STATUS_SUBMITTED,
                     ], [
-                        'status' => RabRevision::STATUS_DRAFT,
+                        'status' => RabRevision::STATUS_REJECTED,
                         'rejection_reason' => $trimmedReason,
                     ], $actorId);
                 });

@@ -112,10 +112,11 @@ class RabApprovalTest extends TestCase
         $request = $service->submitForApproval($revision->id, $site);
         app(ApprovalService::class)->reject($request->id, $pm->id, 'Volume belum sesuai gambar.');
 
-        // Ruling dispatch Task 6 (mengikat, di atas teks brief): reject
-        // mengembalikan revisi ke Draft — dapat diedit dan diajukan
-        // ulang — dengan reason tersimpan. Brief semula: status Rejected.
-        $this->assertSame('Draft', $revision->fresh()->status);
+        // Brief Task 6 (semantik dikunci): reject -> status Rejected +
+        // rejection_reason; revisi Rejected dapat diajukan ulang.
+        // (Ruling koreksi Oscar pra-review menarik parafrase dispatch
+        // yang menyebut Draft.)
+        $this->assertSame('Rejected', $revision->fresh()->status);
         $this->assertSame('Volume belum sesuai gambar.', $revision->fresh()->rejection_reason);
         $this->assertSame(1, $this->auditCount($revision->id, 'rejected'));
 
