@@ -8,9 +8,11 @@ use App\Domains\Documents\Services\DocumentAttachmentService;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Support\CompanyContext;
 use App\Domains\Platform\Support\MissingCompanyContextException;
+use DomainException;
 use Filament\Resources\Pages\CreateRecord;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class CreateDocumentAttachment extends CreateRecord
@@ -39,11 +41,15 @@ class CreateDocumentAttachment extends CreateRecord
      *
      * Komponen FileUpload Filament telah menyimpan upload ke disk s3
      * sebelum handleRecordCreation pada jalur Livewire normal, sehingga
-     * state yang diterima dapat berupa path string di disk s3 — path itu
-     * dipakai apa adanya. Bila state masih UploadedFile (jalur mentah),
-     * storeFile() yang menulisnya dengan kunci kanonis
-     * documents/{company}/{YYYY}/{MM}/{uuid}.{ext}. Pengunggah selalu
-     * aktor terautentikasi, bukan nilai form.
+     * state yang diterima dapat berupa path string temp di disk s3.
+     * Path mentah itu TIDAK pernah terpersist sebagai file_path: file
+     * temp diambil dari disk, dibungkus menjadi UploadedFile sementara,
+     * lalu ditulis ulang lewat DocumentAttachmentService::storeFile()
+     * sebagai satu-satunya pembuat kunci kanonis
+     * documents/{company}/{YYYY}/{MM}/{uuid}.{ext}; file temp kemudian
+     * dihapus. Bila state masih UploadedFile (jalur mentah), file yang
+     * sama langsung melewati storeFile(). Pengunggah selalu aktor
+     * terautentikasi, bukan nilai form.
      *
      * Aktor platform (company_id null) memilih company pada form; aktor
      * terikat memakai company/branch-nya yang dipaksakan mutate. attach
@@ -133,11 +139,59 @@ class CreateDocumentAttachment extends CreateRecord
         }
 
         if (is_string($rawFile) && $rawFile !== '') {
-            return [$rawFile, basename($rawFile), null, null];
+            return $this->moveStoredUploadThroughStoreFile($rawFile, $service, $companyId);
         }
 
         throw ValidationException::withMessages([
             'file' => ['File bukti wajib diunggah.'],
         ]);
+    }
+
+    /**
+     * Lewatkan file temp hasil simpanan FileUpload di disk s3 melewati
+     * storeFile kanonis: isi diambil dari disk, ditulis ke file lokal
+     * sementara sebagai UploadedFile, disimpan lewat storeFile(), lalu
+     * file temp lokal dan file temp s3 dihapus. Nilai yang dikembalikan
+     * (dan terpersist sebagai file_path) selalu kunci keluaran storeFile.
+     *
+     * @return array{string, ?string, ?string, ?int}
+     */
+    private function moveStoredUploadThroughStoreFile(string $rawPath, DocumentAttachmentService $service, int $companyId): array
+    {
+        $disk = Storage::disk('s3');
+        $contents = $disk->get($rawPath);
+
+        if ($contents === null) {
+            throw ValidationException::withMessages([
+                'file' => ['File bukti wajib diunggah.'],
+            ]);
+        }
+
+        $tempPath = tempnam(sys_get_temp_dir(), 'manpro-attachment-');
+
+        if ($tempPath === false) {
+            throw ValidationException::withMessages([
+                'file' => ['File bukti wajib diunggah.'],
+            ]);
+        }
+
+        try {
+            if (file_put_contents($tempPath, $contents) === false) {
+                throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+            }
+
+            $uploaded = new UploadedFile($tempPath, basename($rawPath), null, 0, true);
+            $key = $service->storeFile($uploaded, $companyId);
+            $mimeType = $uploaded->getMimeType() ?: null;
+            $fileSize = $uploaded->getSize() !== false ? (int) $uploaded->getSize() : null;
+        } finally {
+            if (is_file($tempPath)) {
+                unlink($tempPath);
+            }
+        }
+
+        $disk->delete($rawPath);
+
+        return [$key, basename($rawPath), $mimeType, $fileSize];
     }
 }

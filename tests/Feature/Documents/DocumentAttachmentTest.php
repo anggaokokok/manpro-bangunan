@@ -360,6 +360,13 @@ class DocumentAttachmentTest extends TestCase
         $this->assertSame($company->id, (int) $attachment->company_id);
         $this->assertSame(1, (int) $attachment->revision_number);
         $this->assertNotNull($attachment->register_number);
+        // Ruling follow-up T7: jalur UI wajib memakai storeFile kanonis
+        // yang sama — file_path terpersist persis format kunci storeFile,
+        // bukan string-path mentah hasil simpanan FileUpload Filament.
+        $this->assertMatchesRegularExpression('#^documents/'.$company->id.'/\d{4}/\d{2}/[0-9a-f-]+\.[a-z0-9]+$#', $attachment->file_path);
         Storage::disk('s3')->assertExists($attachment->file_path);
+        // File temp mentah Filament tidak tertinggal: satu-satunya objek
+        // di disk s3 adalah kunci kanonis hasil storeFile.
+        $this->assertSame([$attachment->file_path], Storage::disk('s3')->allFiles());
     }
 }
