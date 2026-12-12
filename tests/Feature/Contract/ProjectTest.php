@@ -142,4 +142,74 @@ class ProjectTest extends TestCase
             'currency_code' => 'IDR', 'status' => 'Draft',
         ], $actor);
     }
+
+    public function test_create_with_archived_client_is_rejected(): void
+    {
+        $company = Company::factory()->create();
+        $client = Client::factory()->create(['company_id' => $company->id]);
+        $client->delete();
+        $pm = User::factory()->create(['company_id' => $company->id]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+
+        try {
+            app(\App\Domains\Contract\Services\ProjectService::class)->create([
+                'company_id' => $company->id, 'code' => 'PRJARC', 'name' => 'Arsip',
+                'client_id' => $client->id, 'project_manager_id' => $pm->id,
+                'currency_code' => 'IDR', 'status' => 'Draft',
+            ], $actor);
+            $this->fail('Create proyek dengan client terarsip harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PROJECT_CLIENT_OUT_OF_SCOPE', $e->getMessage());
+        }
+
+        $this->assertSame(0, Project::query()->count());
+    }
+
+    public function test_create_with_inactive_project_manager_is_rejected(): void
+    {
+        $company = Company::factory()->create();
+        $client = Client::factory()->create(['company_id' => $company->id]);
+        $inactivePm = User::factory()->create(['company_id' => $company->id, 'is_active' => false]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+
+        try {
+            app(\App\Domains\Contract\Services\ProjectService::class)->create([
+                'company_id' => $company->id, 'code' => 'PRJINA', 'name' => 'Nonaktif',
+                'client_id' => $client->id, 'project_manager_id' => $inactivePm->id,
+                'currency_code' => 'IDR', 'status' => 'Draft',
+            ], $actor);
+            $this->fail('Create proyek dengan PM nonaktif harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PROJECT_MANAGER_OUT_OF_SCOPE', $e->getMessage());
+        }
+
+        $this->assertSame(0, Project::query()->count());
+    }
+
+    public function test_update_without_changing_client_or_pm_succeeds_after_they_become_unavailable(): void
+    {
+        $company = Company::factory()->create();
+        $client = Client::factory()->create(['company_id' => $company->id]);
+        $pm = User::factory()->create(['company_id' => $company->id]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $service = app(\App\Domains\Contract\Services\ProjectService::class);
+        $project = $service->create([
+            'company_id' => $company->id, 'code' => 'PRJHIS', 'name' => 'Historis',
+            'client_id' => $client->id, 'project_manager_id' => $pm->id,
+            'currency_code' => 'IDR', 'status' => 'Draft',
+        ], $actor);
+
+        $client->delete();
+        $pm->update(['is_active' => false]);
+
+        $updated = $service->update($project->id, [
+            'name' => 'Historis Diubah',
+            'client_id' => $client->id,
+            'project_manager_id' => $pm->id,
+        ], $actor);
+
+        $this->assertSame('Historis Diubah', $updated->fresh()->name);
+        $this->assertSame($client->id, $updated->fresh()->client_id);
+        $this->assertSame($pm->id, $updated->fresh()->project_manager_id);
+    }
 }

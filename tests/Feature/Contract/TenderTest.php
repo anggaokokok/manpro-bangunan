@@ -6,6 +6,7 @@ use App\Domains\Contract\Filament\Resources\Pages\CreateTender;
 use App\Domains\Contract\Filament\Resources\Pages\CreateTenderBid;
 use App\Domains\Contract\Filament\Resources\Pages\CreateTenderClarification;
 use App\Domains\Contract\Filament\Resources\Pages\ListTenders;
+use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Contract\Models\Tender;
 use App\Domains\Contract\Models\TenderBid;
@@ -355,5 +356,97 @@ class TenderTest extends TestCase
             'company_id' => $company->id, 'branch_id' => $branch->id,
             'tender_id' => $tender->id, 'value' => '750000000.00', 'status' => 'Active',
         ]);
+    }
+
+    public function test_create_tender_with_archived_client_is_rejected(): void
+    {
+        $company = Company::factory()->create();
+        $client = Client::factory()->create(['company_id' => $company->id]);
+        $client->delete();
+        $actor = User::factory()->create(['company_id' => $company->id]);
+
+        try {
+            app(TenderService::class)->create([
+                'company_id' => $company->id, 'code' => 'TNDARC',
+                'title' => 'Client Arsip', 'client_id' => $client->id, 'currency_code' => 'IDR',
+            ], $actor);
+            $this->fail('Create tender dengan client terarsip harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('TENDER_CLIENT_OUT_OF_SCOPE', $e->getMessage());
+        }
+
+        $this->assertSame(0, Tender::query()->count());
+    }
+
+    public function test_award_with_archived_tender_client_is_rejected_before_numbering(): void
+    {
+        $company = Company::factory()->create();
+        $client = Client::factory()->create(['company_id' => $company->id]);
+        $pm = User::factory()->create(['company_id' => $company->id]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $this->useCompanyContext($actor);
+        $service = app(TenderService::class);
+
+        $tender = $service->create([
+            'company_id' => $company->id, 'code' => 'TNDAWR',
+            'title' => 'Client Diarsipkan', 'client_id' => $client->id, 'currency_code' => 'IDR',
+        ], $actor);
+        $participant = $service->addParticipant($tender->id, ['participant_name' => 'PT Uji'], $actor);
+        $bid = $service->submitBid($participant->id, [
+            'amount' => '1000.00', 'currency_code' => 'IDR', 'submitted_at' => '2026-01-10',
+        ], $actor);
+        $client->delete();
+        $numbersBefore = IssuedDocumentNumber::query()->count();
+
+        try {
+            $service->award($tender->id, $bid->id, [
+                'project_manager_id' => $pm->id,
+                'start_date' => '2026-02-01', 'end_date' => '2026-12-31',
+                'retention_percent' => '5.00',
+            ], $actor);
+            $this->fail('Award dengan client tender terarsip harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PROJECT_CLIENT_OUT_OF_SCOPE', $e->getMessage());
+        }
+
+        $this->assertSame($numbersBefore, IssuedDocumentNumber::query()->count());
+        $this->assertSame(0, Project::query()->count());
+        $this->assertSame(0, Contract::query()->count());
+        $this->assertSame('Open', $tender->fresh()->status);
+    }
+
+    public function test_award_with_inactive_project_manager_is_rejected_before_numbering(): void
+    {
+        $company = Company::factory()->create();
+        $client = Client::factory()->create(['company_id' => $company->id]);
+        $inactivePm = User::factory()->create(['company_id' => $company->id, 'is_active' => false]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $this->useCompanyContext($actor);
+        $service = app(TenderService::class);
+
+        $tender = $service->create([
+            'company_id' => $company->id, 'code' => 'TNDINA',
+            'title' => 'PM Nonaktif', 'client_id' => $client->id, 'currency_code' => 'IDR',
+        ], $actor);
+        $participant = $service->addParticipant($tender->id, ['participant_name' => 'PT Uji'], $actor);
+        $bid = $service->submitBid($participant->id, [
+            'amount' => '1000.00', 'currency_code' => 'IDR', 'submitted_at' => '2026-01-10',
+        ], $actor);
+        $numbersBefore = IssuedDocumentNumber::query()->count();
+
+        try {
+            $service->award($tender->id, $bid->id, [
+                'project_manager_id' => $inactivePm->id,
+                'start_date' => '2026-02-01', 'end_date' => '2026-12-31',
+                'retention_percent' => '5.00',
+            ], $actor);
+            $this->fail('Award dengan PM nonaktif harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PROJECT_MANAGER_OUT_OF_SCOPE', $e->getMessage());
+        }
+
+        $this->assertSame($numbersBefore, IssuedDocumentNumber::query()->count());
+        $this->assertSame(0, Project::query()->count());
+        $this->assertSame('Open', $tender->fresh()->status);
     }
 }

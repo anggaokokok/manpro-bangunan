@@ -55,6 +55,12 @@ use Illuminate\Validation\ValidationException;
  * tanggal): diperiksa eksplisit pada langkah (1) oleh service ini,
  * lalu proyek dibuat lewat ProjectService::create sebagai pembuat
  * proyek tunggal di dalam transaksi langkah (3) yang sama.
+ *
+ * Penugasan client/PM baru mengikuti ruling arsip yang sama dengan
+ * ProjectService: client soft-deleted ditolak pada create tender
+ * maupun pra-validasi award (sebelum nomor), dan PM wajib
+ * is_active=true pada award. TenderService tidak memiliki method
+ * update, jadi tidak ada jalur penugasan ulang client tender.
  */
 class TenderService
 {
@@ -694,20 +700,35 @@ class TenderService
         }
     }
 
+    /**
+     * Validasi penugasan client baru (create tender & award):
+     * client soft-deleted dikecualikan dan diperlakukan sama seperti
+     * tidak ada/di luar scope dengan exception yang sama.
+     */
     private function assertClientInScope(int $clientId, int $companyId, string $exceptionCode): void
     {
-        $client = Client::query()->withoutGlobalScopes()->find($clientId);
+        $client = Client::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->find($clientId);
 
         if ($client === null || (int) $client->company_id !== $companyId) {
             throw new DomainException($exceptionCode);
         }
     }
 
+    /**
+     * Validasi penugasan PM baru pada award (sebelum nomor): lookup
+     * tanpa global scope untuk penentuan scope, dan PM wajib
+     * is_active=true.
+     */
     private function assertProjectManagerInScope(int $projectManagerId, int $companyId, ?int $branchId): void
     {
         $projectManager = User::query()->withoutGlobalScopes()->find($projectManagerId);
 
-        if ($projectManager === null || (int) $projectManager->company_id !== $companyId) {
+        if ($projectManager === null
+            || (int) $projectManager->company_id !== $companyId
+            || ! (bool) $projectManager->is_active) {
             throw new DomainException('PROJECT_MANAGER_OUT_OF_SCOPE');
         }
 

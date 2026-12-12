@@ -34,6 +34,14 @@ use Illuminate\Validation\ValidationException;
  * null, branch wajib sama). Currency wajib ada di tabel currencies
  * atau sama dengan CurrencyService::defaultCurrency() (fallback
  * fondasi 'IDR').
+ *
+ * Penugasan BARU (ruling arsip): referensi terarsip tidak tersedia
+ * untuk proyek baru — client soft-deleted diperlakukan sama seperti
+ * client tidak ada/di luar scope (PROJECT_CLIENT_OUT_OF_SCOPE), dan
+ * PM wajib is_active=true (PROJECT_MANAGER_OUT_OF_SCOPE bila
+ * nonaktif). Pengecualian historis hanya pada update: nilai
+ * client/PM yang sama persis dengan nilai tersimpan tetap lolos
+ * walau kini terarsip/nonaktif, tanpa mengubah tautan lama.
  */
 class ProjectService
 {
@@ -143,19 +151,30 @@ class ProjectService
         }
 
         if (array_key_exists('client_id', $attributes) || array_key_exists('company_id', $attributes)) {
+            $candidateClientId = (int) ($attributes['client_id'] ?? $project->client_id);
+
+            // Nilai sama dengan tersimpan = tautan historis: client
+            // yang kini terarsip tetap lolos (penugasan bukan baru);
+            // nilai berbeda wajib client aktif se-company.
             $this->assertClientInScope(
-                (int) ($attributes['client_id'] ?? $project->client_id),
+                $candidateClientId,
                 $effectiveCompanyId,
+                $candidateClientId === (int) $project->client_id,
             );
         }
 
         if (array_key_exists('project_manager_id', $attributes)
             || array_key_exists('company_id', $attributes)
             || array_key_exists('branch_id', $attributes)) {
+            $candidateProjectManagerId = (int) ($attributes['project_manager_id'] ?? $project->project_manager_id);
+
+            // Sama seperti client: PM sama dengan tersimpan tetap
+            // lolos walau kini nonaktif; PM baru wajib aktif.
             $this->assertProjectManagerInScope(
-                (int) ($attributes['project_manager_id'] ?? $project->project_manager_id),
+                $candidateProjectManagerId,
                 $effectiveCompanyId,
                 $effectiveBranchId,
+                $candidateProjectManagerId === (int) $project->project_manager_id,
             );
         }
 
@@ -239,20 +258,46 @@ class ProjectService
         }
     }
 
-    private function assertClientInScope(int $clientId, int $companyId): void
+    /**
+     * Validasi penugasan client. Penugasan baru mengecualikan
+     * client terarsip (soft-deleted) — diperlakukan sama seperti tidak
+     * ada/di luar scope dengan exception yang sama. Satu-satunya
+     * pengecualian: $allowTrashed=true pada update historis bila
+     * nilai client sama persis dengan nilai tersimpan.
+     */
+    private function assertClientInScope(int $clientId, int $companyId, bool $allowTrashed = false): void
     {
-        $client = Client::query()->withoutGlobalScopes()->find($clientId);
+        $query = Client::query()->withoutGlobalScopes();
+
+        if (! $allowTrashed) {
+            $query->whereNull('deleted_at');
+        }
+
+        $client = $query->find($clientId);
 
         if ($client === null || (int) $client->company_id !== $companyId) {
             throw new DomainException('PROJECT_CLIENT_OUT_OF_SCOPE');
         }
     }
 
-    private function assertProjectManagerInScope(int $projectManagerId, int $companyId, ?int $branchId): void
-    {
+    /**
+     * Validasi penugasan PM. Lookup tanpa global scope tetap dipakai
+     * untuk penentuan scope eksplisit (company/kompatibilitas
+     * cabang); penugasan baru juga wajib is_active=true.
+     * $allowInactive=true hanya untuk update historis bila PM sama
+     * persis dengan PM tersimpan.
+     */
+    private function assertProjectManagerInScope(
+        int $projectManagerId,
+        int $companyId,
+        ?int $branchId,
+        bool $allowInactive = false,
+    ): void {
         $projectManager = User::query()->withoutGlobalScopes()->find($projectManagerId);
 
-        if ($projectManager === null || (int) $projectManager->company_id !== $companyId) {
+        if ($projectManager === null
+            || (int) $projectManager->company_id !== $companyId
+            || (! $allowInactive && ! (bool) $projectManager->is_active)) {
             throw new DomainException('PROJECT_MANAGER_OUT_OF_SCOPE');
         }
 
