@@ -5,7 +5,6 @@ namespace App\Domains\Field\Services;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Services\DocumentAttachmentService;
-use App\Domains\Engineering\Services\ShopDrawingService;
 use App\Domains\Field\Models\DailyReport;
 use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Master\Models\User;
@@ -69,27 +68,23 @@ use Illuminate\Validation\ValidationException;
  * pertama per RabItem (requiresBeforePhoto). Status yang
  * memenuhi gate adalah Submitted|Approved
  * (DocumentAttachmentService::usableForGate); Draft/Rejected/
- * Superseded tidak pernah cukup. Sebagai langkah terakhir gate
- * yang sama, shop drawing item berflag
- * `requires_shop_drawing` wajib Approved lewat
- * ShopDrawingService::assertWorkAllowed() existing (hanya
- * Approved yang lolos, bukan usableForGate) — Task 4 dan Task 5
- * memanggil assertWorkAllowed() yang sama persis sesudah
- * assertGateSatisfied pada submit kelompok dan approval final,
- * sehingga urutan pemeriksaan eksternal kedua jalur itu tidak
- * berubah. attachEvidence sengaja TIDAK menegakkan gate shop
- * drawing: Draft online belum diperiksa pada titik posting
- * (asimetri detektor sinkron plan), dan gate ditegakkan saat
- * pengajuan/approval lewat assertGateSatisfied.
+ * Superseded tidak pernah cukup. assertGateSatisfied HANYA
+ * memeriksa bukti foto/backup itu (brief Task 3 dikunci;
+ * ruling fix round 1/5 menegaskan brief menang atas rasional
+ * awal task ini) — gate shop drawing bukan bagian method ini
+ * maupun attachEvidence: ia adalah langkah pemanggil terpisah
+ * pada submit kelompok (Task 4) dan approval final (Task 5),
+ * yang memanggil ShopDrawingService::assertWorkAllowed()
+ * existing sendiri persis sesudah assertGateSatisfied.
  *
  * Titik ekstensi Tahap 6 (lab/QC): assertGateSatisfied hari ini
- * hanya memeriksa bukti foto/backup dan shop drawing di atas.
+ * hanya memeriksa bukti foto/backup.
  * Flag `requires_lab_test`/`requires_qc_inspection` pada RabItem
  * sengaja TIDAK dibaca di sini — entitas lab/QC belum lahir.
  * Tahap 6 menyisipkan pemeriksaan kondisionalnya di method ini
- * (sesudah pemeriksaan foto/backup, sebelum/sesudah gate shop
- * drawing sesuai urutan yang dikunci task pemiliknya); sampai
- * saat itu method ini tidak mengklaim menegakkan gate lab/QC.
+ * (sesudah pemeriksaan foto/backup, sesuai urutan yang dikunci
+ * task pemiliknya); sampai saat itu method ini tidak mengklaim
+ * menegakkan gate lab/QC.
  *
  * requiresBeforePhoto() dan assertGateSatisfied() adalah bacaan
  * murni tanpa parameter aktor (pengecualian pola gate
@@ -128,7 +123,6 @@ class ProgressEvidenceService
 
     public function __construct(
         private readonly DocumentAttachmentService $attachmentService,
-        private readonly ShopDrawingService $shopDrawingService,
         private readonly CompanyContext $companyContext,
     ) {}
 
@@ -242,17 +236,20 @@ class ProgressEvidenceService
     }
 
     /**
-     * Pemeriksaan gate baca §7.2 dengan urutan exception tetap:
-     * PROGRESS_BACKUP_REQUIRED -> PROGRESS_PHOTO_DURING_REQUIRED
-     * -> PROGRESS_PHOTO_AFTER_REQUIRED ->
+     * Pemeriksaan gate baca §7.2 bukti foto/backup SAJA dengan
+     * urutan exception tetap: PROGRESS_BACKUP_REQUIRED ->
+     * PROGRESS_PHOTO_DURING_REQUIRED ->
+     * PROGRESS_PHOTO_AFTER_REQUIRED ->
      * PROGRESS_PHOTO_BEFORE_REQUIRED (hanya bila
-     * requiresBeforePhoto) -> SHOP_DRAWING_NOT_APPROVED (gate
-     * shop drawing existing, langkah terakhir). Titik ekstensi
-     * lab/QC Tahap 6 berada di method ini seusai pemeriksaan
+     * requiresBeforePhoto). Gate shop drawing TIDAK diperiksa
+     * di sini — pemanggil (submit Task 4 / approval Task 5)
+     * memanggil ShopDrawingService::assertWorkAllowed()
+     * sendiri sesudah method ini. Titik ekstensi lab/QC
+     * Tahap 6 berada di method ini seusai pemeriksaan
      * foto/backup (lihat docblock class) — flag lab/QC hari ini
      * sengaja tidak dibaca dan tidak ditegakkan di sini.
      *
-     * @throws DomainException Kode gate di atas bila bukti/gate tidak terpenuhi
+     * @throws DomainException Kode gate di atas bila bukti tidak terpenuhi
      */
     public function assertGateSatisfied(ProgressEntry $entry): void
     {
@@ -277,7 +274,6 @@ class ProgressEvidenceService
         // pemeriksaan kondisional `requires_lab_test` /
         // `requires_qc_inspection` akan disisipkan di sini kelak;
         // hari ini flag itu tidak dibaca (bukan penegakan).
-        $this->shopDrawingService->assertWorkAllowed((int) $entry->rab_item_id);
     }
 
     /**
@@ -298,23 +294,22 @@ class ProgressEvidenceService
             $types[] = 'photo_before';
         }
 
-        $attachments = DocumentAttachment::query()
-            ->where('attachable_type', ProgressEntry::class)
-            ->where('attachable_id', (int) $entry->id)
-            ->whereIn('type', $types)
-            ->where('status', DocumentAttachment::STATUS_SUBMITTED)
-            ->orderBy('id')
-            ->get();
-
-        if ($attachments->isEmpty()) {
-            return;
-        }
-
+        // Fetch dan penandaan sama-sama dalam runWith(scope
+        // entry, aktor) yang sama (fix round 1/5): tidak ada
+        // bacaan Submitted di luar scope entry.
         $this->companyContext->runWith(
             (int) $entry->company_id,
             $entry->branch_id !== null ? (int) $entry->branch_id : null,
             $actorId,
-            function () use ($attachments, $actorId): void {
+            function () use ($entry, $types, $actorId): void {
+                $attachments = DocumentAttachment::query()
+                    ->where('attachable_type', ProgressEntry::class)
+                    ->where('attachable_id', (int) $entry->id)
+                    ->whereIn('type', $types)
+                    ->where('status', DocumentAttachment::STATUS_SUBMITTED)
+                    ->orderBy('id')
+                    ->get();
+
                 foreach ($attachments as $attachment) {
                     $this->attachmentService->markApproved((int) $attachment->id, $actorId);
                 }

@@ -4,8 +4,10 @@ namespace Tests\Feature\Field;
 
 use App\Domains\Contract\Models\Project;
 use App\Domains\Documents\Models\DocumentAttachment;
+use App\Domains\Documents\Services\DocumentAttachmentService;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
+use App\Domains\Engineering\Services\ShopDrawingService;
 use App\Domains\Field\Filament\Resources\Pages\CreateProgressEntry;
 use App\Domains\Field\Filament\Resources\Pages\EditProgressEntry;
 use App\Domains\Field\Filament\Resources\Pages\ViewProgressEntry;
@@ -18,6 +20,9 @@ use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Models\AuditLog;
+use App\Domains\Platform\Audit\Services\AuditLogger;
+use App\Domains\Platform\Numbering\Services\DocumentNumberService;
+use App\Domains\Platform\Support\CompanyContext;
 use Database\Seeders\RolesPermissionsSeeder;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -346,8 +351,15 @@ class ProgressEvidenceTest extends TestCase
             ->count());
     }
 
-    public function test_gate_rejects_flagged_item_without_approved_shop_drawing(): void
+    public function test_gate_satisfied_does_not_enforce_shop_drawing_gate(): void
     {
+        // Ruling fix round 1/5: brief MENANG atas rasional awal
+        // task ini — assertGateSatisfied HANYA memeriksa bukti
+        // foto/backup. Entry bukti-lengkap pada item berflag
+        // shop drawing TANPA shop drawing apa pun tetap lolos
+        // assertGateSatisfied; gate shop drawing adalah langkah
+        // pemanggil terpisah (Task 4/5 memanggil
+        // ShopDrawingService::assertWorkAllowed sendiri).
         [$company, $branch, $project, $actor] = $this->scenario();
         $this->useCompanyContext($actor);
         $item = $this->rabItem($company, $branch, $project, flagged: true);
@@ -359,20 +371,60 @@ class ProgressEvidenceTest extends TestCase
             $this->factoryAttachment($entry, $type, DocumentAttachment::STATUS_SUBMITTED, $actor);
         }
 
-        // Shop drawing Submitted TIDAK cukup: hanya Approved
-        // (ShopDrawingService::assertWorkAllowed yang sama).
-        $drawing = DocumentAttachment::factory()->create([
-            'company_id' => $company->id, 'branch_id' => $branch->id,
-            'attachable_type' => RabItem::class, 'attachable_id' => $item->id,
-            'type' => 'shop_drawing', 'status' => DocumentAttachment::STATUS_SUBMITTED,
-            'uploaded_by' => $actor->id,
-        ]);
-        $this->assertGateCode($service, $entry, 'SHOP_DRAWING_NOT_APPROVED');
-
-        $drawing->forceFill(['status' => DocumentAttachment::STATUS_APPROVED]);
-        $drawing->saveQuietly();
         $service->assertGateSatisfied($entry);
         $this->assertTrue(true);
+
+        // Pemanggil terpisah memang menolak item berflag ini
+        // saat tidak ada shop drawing Approved — bukti separasi
+        // langkah, bukan penegakan di dalam assertGateSatisfied.
+        $this->assertFalse(app(ShopDrawingService::class)->gateAllowsWork((int) $item->id));
+
+        try {
+            app(ShopDrawingService::class)->assertWorkAllowed((int) $item->id);
+            $this->fail('assertWorkAllowed pemanggil harus menolak item berflag tanpa drawing Approved.');
+        } catch (DomainException $e) {
+            $this->assertSame('SHOP_DRAWING_NOT_APPROVED', $e->getMessage());
+        }
+    }
+
+    public function test_attach_failure_after_store_file_cleans_canonical_key_and_creates_no_row(): void
+    {
+        // Kegagalan attach() SESUDAH storeFile() di jalur
+        // attachEvidence wajib membersihkan kunci kanonis dan
+        // tidak menyisakan baris attachment baru (pola cleanup
+        // ShopDrawingService di ProgressEvidenceService).
+        Storage::fake('s3');
+        [$company, $branch, $project, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $item = $this->rabItem($company, $branch, $project);
+        $report = $this->draftReport($company, $branch, $project, $actor, '2026-03-05');
+        $entry = $this->draftEntry($report, $item, $actor, '10.0000');
+
+        $failingAttach = new class(app(DocumentNumberService::class), app(AuditLogger::class), app(CompanyContext::class)) extends DocumentAttachmentService
+        {
+            public function attach(string $attachableType, int $attachableId, string $type, string $filePath,
+                int $uploadedBy, ?string $issuer = null, ?string $projectCode = null,
+                ?int $branchId = null, ?int $projectId = null): DocumentAttachment
+            {
+                throw new DomainException('ATTACH_FAILURE_INJECTED');
+            }
+        };
+        $this->app->instance(DocumentAttachmentService::class, $failingAttach);
+
+        try {
+            app(ProgressEvidenceService::class)->attachEvidence(
+                $entry->id, 'photo_during', UploadedFile::fake()->image('during.jpg'), $actor,
+            );
+            $this->fail('attachEvidence harus meneruskan kegagalan attach() sesudah storeFile.');
+        } catch (DomainException $e) {
+            $this->assertSame('ATTACH_FAILURE_INJECTED', $e->getMessage());
+        }
+
+        $this->assertSame([], Storage::disk('s3')->allFiles());
+        $this->assertSame(0, DocumentAttachment::query()
+            ->where('attachable_type', ProgressEntry::class)
+            ->where('attachable_id', $entry->id)
+            ->count());
     }
 
     public function test_mark_required_photos_approved_only_marks_required_types(): void
