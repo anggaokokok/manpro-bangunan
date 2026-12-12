@@ -33,7 +33,8 @@ services:
     minio:
         # Image upstream minio/minio sudah tidak dapat di-pull publik (Dec 2026);
         # elestio/minio (verified publisher) memuat binary server MinIO upstream yang sama.
-        image: elestio/minio:latest
+        # Mirror dev sementara; produksi wajib ditinjau ulang di tahap hardening.
+        image: elestio/minio@sha256:25348a257f1ece1b192f25f6cd9854618fa86422ac87b494b5d4e629c556d4bd
         container_name: manpro-minio
         environment:
             MINIO_ROOT_USER: minioadmin
@@ -53,7 +54,7 @@ services:
     minio-init:
         # Image mc upstream minio/mc sudah tidak dapat di-pull publik (Dec 2026);
         # image yang sama dengan server memuat binary mc yang sama.
-        image: elestio/minio:latest
+        image: elestio/minio@sha256:25348a257f1ece1b192f25f6cd9854618fa86422ac87b494b5d4e629c556d4bd
         container_name: manpro-minio-init
         depends_on:
             minio:
