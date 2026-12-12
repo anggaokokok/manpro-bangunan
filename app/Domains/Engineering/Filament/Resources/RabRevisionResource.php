@@ -16,7 +16,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
-use Filament\Tables\Actions\Action;
+use Filament\Actions\Action;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -40,9 +40,12 @@ use Illuminate\Validation\ValidationException;
  * memiliki method pengubah revisi, dan aksi hapus revisi tidak
  * disediakan. Aksi tabel submit_approval (Task 6) mengajukan
  * revisi Draft/Rejected ke ApprovalService; tidak ada aksi
- * approve/reject di resource ini. Aksi generate_curve (Task 10)
- * membuat snapshot kurva-S rencana revisi Approved lewat
- * ScheduleCurveService::generateForRevision. Status serta total
+ * approve/reject di resource ini. Aksi generate_curve (Task 10,
+ * fix wave final) membuat snapshot kurva-S rencana revisi
+ * Approved lewat ScheduleCurveService::generateForRevision dan
+ * digerbang permission engineering.schedule-curves.generate
+ * (visible DAN handler) di samping Approved+strict-scope; actor
+ * view-only tidak dapat men-generate. Status serta total
  * nominal/bobot hanya ditampilkan read-only.
  */
 class RabRevisionResource extends Resource
@@ -246,16 +249,19 @@ class RabRevisionResource extends Resource
                         $user = auth()->user();
 
                         return $user instanceof User
+                            && $user->can('engineering.schedule-curves.generate')
                             && $record->status === RabRevision::STATUS_APPROVED
                             && static::withinStrictScope($user, $record);
                     })
                     ->action(static function (RabRevision $record): void {
                         $actor = auth()->user();
 
-                        // Visible hanya bila Approved dan actor
-                        // strict-scope; service memeriksa ulang
-                        // scope strict dan status Approved.
+                        // Visible hanya bila berpermission generate,
+                        // Approved, dan actor strict-scope; service
+                        // memeriksa ulang scope strict dan status
+                        // Approved (otoritas generateForRevision).
                         if (! $actor instanceof User
+                            || ! $actor->can('engineering.schedule-curves.generate')
                             || $record->status !== RabRevision::STATUS_APPROVED
                             || ! static::withinStrictScope($actor, $record)) {
                             abort(403);

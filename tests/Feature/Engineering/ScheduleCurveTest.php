@@ -3,6 +3,7 @@
 namespace Tests\Feature\Engineering;
 
 use App\Domains\Contract\Models\Project;
+use App\Domains\Engineering\Filament\Resources\Pages\ListRabRevisions;
 use App\Domains\Engineering\Filament\Resources\Pages\ListScheduleCurvePoints;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
@@ -150,6 +151,39 @@ class ScheduleCurveTest extends TestCase
         } catch (AuthorizationException) {
             $this->assertSame(0, ScheduleCurvePoint::query()->where('rab_revision_id', $revision->id)->count());
         }
+    }
+
+    public function test_generate_curve_action_is_hidden_for_view_only_actor_and_curve_count_unchanged(): void
+    {
+        [$project, $revision, $itemA, $itemB, $task1, $task2, $actor] = $this->approvedRabWithTwoTasks();
+        $curve = app(ScheduleCurveService::class);
+        $curve->addAllocation($task1->id, $itemA->id, '60.0000', $actor);
+        $curve->addAllocation($task2->id, $itemB->id, '40.0000', $actor);
+        // Aktor view-only dalam scope: tanpa permission generate,
+        // aksi generate_curve tidak tersedia sama sekali.
+        $actor->givePermissionTo(['engineering.rab-revisions.view', 'engineering.schedule-curves.view']);
+        $this->actingAs($actor);
+
+        Livewire::test(ListRabRevisions::class)
+            ->assertTableActionHidden('generate_curve', $revision);
+
+        $this->assertSame(0, ScheduleCurvePoint::query()->where('rab_revision_id', $revision->id)->count());
+    }
+
+    public function test_generate_curve_action_succeeds_for_actor_with_generate_permission(): void
+    {
+        [$project, $revision, $itemA, $itemB, $task1, $task2, $actor] = $this->approvedRabWithTwoTasks();
+        $curve = app(ScheduleCurveService::class);
+        $curve->addAllocation($task1->id, $itemA->id, '60.0000', $actor);
+        $curve->addAllocation($task2->id, $itemB->id, '40.0000', $actor);
+        $actor->givePermissionTo(['engineering.rab-revisions.view', 'engineering.schedule-curves.generate']);
+        $this->actingAs($actor);
+
+        Livewire::test(ListRabRevisions::class)
+            ->assertTableActionVisible('generate_curve', $revision)
+            ->callTableAction('generate_curve', $revision);
+
+        $this->assertSame(15, ScheduleCurvePoint::query()->where('rab_revision_id', $revision->id)->count());
     }
 
     public function test_curve_generation_truncation_residual_lands_on_last_row_and_gap_days_are_zero(): void
