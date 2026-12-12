@@ -14,6 +14,7 @@ use App\Domains\Platform\Support\BranchScope;
 use App\Domains\Platform\Support\CompanyContext;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -50,6 +51,7 @@ class ApprovalService
         private readonly DocumentAttachmentService $attachmentService,
         private readonly AuditLogger $auditLogger,
         private readonly CompanyContext $companyContext,
+        private readonly ApprovalSubjectHandlerRegistry $subjectHandlerRegistry,
     ) {}
 
     /**
@@ -57,7 +59,7 @@ class ApprovalService
      * untuk scope subjek. Bila subjek DocumentAttachment, statusnya
      * wajib Submitted.
      *
-     * @throws DomainException SUBJECT_NOT_SUBMITTED bila subjek lampiran bukan Submitted; APPROVAL_CHAIN_NOT_CONFIGURED bila rantai tidak terkonfigurasi
+     * @throws DomainException SUBJECT_NOT_SUBMITTED bila subjek lampiran bukan Submitted; APPROVAL_CHAIN_NOT_CONFIGURED bila rantai tidak terkonfigurasi; APPROVAL_ALREADY_PENDING bila sudah ada request Pending untuk pasangan (subject_type, subject_id) yang sama apa pun subject_key-nya
      */
     public function submit(string $subjectType, int $subjectId, string $subjectKey, int $actorId): ApprovalRequest
     {
@@ -75,9 +77,7 @@ class ApprovalService
             $companyId = (int) $attachment->company_id;
             $branchId = $attachment->branch_id !== null ? (int) $attachment->branch_id : null;
         } else {
-            $actor = $this->findActor($actorId);
-            $companyId = $actor->company_id !== null ? (int) $actor->company_id : null;
-            $branchId = $actor->branch_id !== null ? (int) $actor->branch_id : null;
+            [$companyId, $branchId] = $this->resolveNonAttachmentScope($subjectType, $subjectId, $actorId);
         }
 
         if ($companyId === null) {
@@ -87,6 +87,17 @@ class ApprovalService
         $resolvedSteps = $this->configService->resolveSteps($subjectKey, $companyId, $branchId);
 
         return DB::transaction(function () use ($subjectType, $subjectId, $subjectKey, $actorId, $companyId, $branchId, $resolvedSteps): ApprovalRequest {
+            $alreadyPending = ApprovalRequest::query()
+                ->where('subject_type', $subjectType)
+                ->where('subject_id', $subjectId)
+                ->where('status', ApprovalRequest::STATUS_PENDING)
+                ->lockForUpdate()
+                ->exists();
+
+            if ($alreadyPending) {
+                throw new DomainException('APPROVAL_ALREADY_PENDING');
+            }
+
             $request = new ApprovalRequest;
             $request->fill([
                 'company_id' => $companyId,
@@ -377,8 +388,56 @@ class ApprovalService
             ->findOrFail($actorId);
     }
 
+    /**
+     * Resolusi scope subjek non-attachment (ruling C-01): hanya untuk
+     * subjek model Eloquent, memakai find() (bukan findOrFail) tanpa
+     * global scope; company_id/branch_id record dipakai bila atribut
+     * ADA dan non-null (isset pada Model), selain itu fallback ke
+     * company/branch aktor dari konteks seperti perilaku existing.
+     *
+     * @return array{?int, ?int}
+     */
+    private function resolveNonAttachmentScope(string $subjectType, int $subjectId, int $actorId): array
+    {
+        $actor = $this->findActor($actorId);
+        $companyId = $actor->company_id !== null ? (int) $actor->company_id : null;
+        $branchId = $actor->branch_id !== null ? (int) $actor->branch_id : null;
+
+        if (is_subclass_of($subjectType, Model::class)) {
+            /** @var Model|null $subject */
+            $subject = $subjectType::query()->withoutGlobalScopes()->find($subjectId);
+
+            if ($subject !== null) {
+                if (isset($subject->company_id)) {
+                    $companyId = (int) $subject->company_id;
+                }
+
+                if (isset($subject->branch_id)) {
+                    $branchId = (int) $subject->branch_id;
+                }
+            }
+        }
+
+        return [$companyId, $branchId];
+    }
+
     private function applySubjectApproval(ApprovalRequest $request, int $actorId): void
     {
+        $handler = $this->subjectHandlerRegistry->handlerFor($request->subject_type);
+
+        if ($handler !== null) {
+            $this->companyContext->runWith(
+                (int) $request->company_id,
+                $request->branch_id !== null ? (int) $request->branch_id : null,
+                $actorId,
+                function () use ($handler, $request, $actorId): void {
+                    $handler->onApproved($request, $actorId);
+                },
+            );
+
+            return;
+        }
+
         if ($request->subject_type === DocumentAttachment::class) {
             // Paket E: DocumentAttachmentService memeriksa ulang aktor
             // CompanyContext di titik service. Bungkus panggilan final
@@ -397,6 +456,21 @@ class ApprovalService
 
     private function applySubjectRejection(ApprovalRequest $request, int $actorId, string $reason): void
     {
+        $handler = $this->subjectHandlerRegistry->handlerFor($request->subject_type);
+
+        if ($handler !== null) {
+            $this->companyContext->runWith(
+                (int) $request->company_id,
+                $request->branch_id !== null ? (int) $request->branch_id : null,
+                $actorId,
+                function () use ($handler, $request, $actorId, $reason): void {
+                    $handler->onRejected($request, $actorId, $reason);
+                },
+            );
+
+            return;
+        }
+
         if ($request->subject_type === DocumentAttachment::class) {
             $this->companyContext->runWith(
                 (int) $request->company_id,

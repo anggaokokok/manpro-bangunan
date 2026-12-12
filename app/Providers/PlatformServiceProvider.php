@@ -18,6 +18,7 @@ use App\Domains\Platform\Approvals\Models\ApprovalRequest;
 use App\Domains\Platform\Approvals\Policies\ApprovalChainConfigPolicy;
 use App\Domains\Platform\Approvals\Policies\ApprovalDelegationPolicy;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
+use App\Domains\Platform\Approvals\Services\ApprovalSubjectHandlerRegistry;
 use App\Domains\Platform\Audit\Models\AuditLog;
 use App\Domains\Platform\Audit\Policies\AuditLogPolicy;
 use App\Domains\Platform\Numbering\Models\DocumentNumberTemplate;
@@ -38,6 +39,7 @@ class PlatformServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(CompanyContext::class);
+        $this->app->singleton(ApprovalSubjectHandlerRegistry::class);
     }
 
     /**

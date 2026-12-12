@@ -460,6 +460,59 @@ class ApprovalEngineTest extends TestCase
         ]);
     }
 
+    public function test_double_submit_for_same_subject_is_rejected(): void
+    {
+        [$attachment, $site] = $this->submittedAttachmentWithActor('Pelaksanaan/Site');
+
+        $this->approvalService->submit(DocumentAttachment::class, $attachment->id, 'document_attachment', $site->id);
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('APPROVAL_ALREADY_PENDING');
+        $this->approvalService->submit(DocumentAttachment::class, $attachment->id, 'document_attachment', $site->id);
+    }
+
+    public function test_second_pending_with_different_subject_key_for_same_attachment_is_also_rejected(): void
+    {
+        [$attachment, $site] = $this->submittedAttachmentWithActor('Pelaksanaan/Site');
+        app(\App\Domains\Platform\Approvals\Services\ApprovalConfigService::class)->seedDefault(
+            'shop_drawing',
+            $attachment->company_id,
+            [['role' => 'Project Manager', 'label' => 'Project Manager']],
+        );
+
+        $this->approvalService->submit(DocumentAttachment::class, $attachment->id, 'document_attachment', $site->id);
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('APPROVAL_ALREADY_PENDING');
+        $this->approvalService->submit(DocumentAttachment::class, $attachment->id, 'shop_drawing', $site->id);
+    }
+
+    public function test_registered_subject_handler_receives_final_approval(): void
+    {
+        $company = \App\Domains\Master\Models\Company::factory()->create();
+        $subject = \App\Domains\Master\Models\Company::factory()->create();
+        $site = $this->userWithRole('Pelaksanaan/Site', $company->id, null);
+        $pm = $this->userWithRole('Project Manager', $company->id, null);
+        $this->useCompanyContext($site);
+        app(\App\Domains\Platform\Approvals\Services\ApprovalConfigService::class)->seedDefault(
+            'company_subject_test', $company->id,
+            [['role' => 'Project Manager', 'label' => 'Project Manager']],
+        );
+        $handler = new class implements \App\Domains\Platform\Approvals\Services\ApprovalSubjectHandler {
+            public bool $approved = false;
+            public function onApproved(ApprovalRequest $request, int $actorId): void { $this->approved = true; }
+            public function onRejected(ApprovalRequest $request, int $actorId, string $reason): void {}
+        };
+        app(\App\Domains\Platform\Approvals\Services\ApprovalSubjectHandlerRegistry::class)
+            ->register(\App\Domains\Master\Models\Company::class, $handler);
+
+        $request = $this->approvalService->submit(\App\Domains\Master\Models\Company::class, $subject->id, 'company_subject_test', $site->id);
+        $this->assertFalse($handler->approved);
+
+        $this->approvalService->approve($request->id, $pm->id);
+        $this->assertTrue($handler->approved);
+    }
+
     /**
      * Buat company+branch+user berperan tersebut, lampiran Submitted via
      * factory dengan pasangan attachable unik, dan seed rantai default
