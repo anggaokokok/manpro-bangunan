@@ -3,6 +3,7 @@
 namespace Tests\Feature\Contract;
 
 use App\Domains\Contract\Filament\Resources\Pages\CreateContractAmendment;
+use App\Domains\Contract\Filament\Resources\Pages\ListContractAmendments;
 use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\ContractAmendment;
 use App\Domains\Contract\Models\Project;
@@ -16,6 +17,7 @@ use App\Domains\Engineering\Services\ScheduleService;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Unit;
 use App\Domains\Master\Models\User;
+use App\Domains\Master\Support\PermissionCatalog;
 use App\Domains\Platform\Approvals\Services\ApprovalConfigService;
 use App\Domains\Platform\Approvals\Services\ApprovalService;
 use App\Domains\Platform\Audit\Models\AuditLog;
@@ -190,6 +192,34 @@ class ContractAmendmentVoTest extends TestCase
         $copy = $amendment->rabRevision;
         $this->assertSame('Draft', $copy->status);
         $this->assertSame($source->revision_number + 1, $copy->revision_number);
+        $this->assertSame(2, $copy->items()->count());
+    }
+
+    public function test_draft_amendment_has_no_delete_surface_and_copy_revision_survives(): void
+    {
+        [$contract, $source, $itemA, $itemB, $actor, $pm, $direksi] = $this->approvedSourceWithCurve();
+        $amendment = app(ContractAmendmentService::class)->createFromVariation($contract->id, $source->id, [
+            'title' => 'VO tak terhapus', 'reason' => 'Uji permukaan hapus.',
+        ], $actor);
+        $this->assertSame('Draft', $amendment->status);
+        $copyId = (int) $amendment->rab_revision_id;
+        $actor->givePermissionTo(['contract.amendments.view', 'contract.amendments.create']);
+
+        // Permission delete dicabut dari katalog (tidak ada permission yatim).
+        $this->assertNotContains('contract.amendments.delete', PermissionCatalog::all());
+        // Ability delete selalu false, termasuk bagi aktor berpermission amendment.
+        $this->assertFalse($actor->can('delete', $amendment));
+
+        $this->actingAs($actor);
+        Livewire::test(ListContractAmendments::class)
+            ->assertTableActionDoesNotExist('delete');
+
+        // Amendment Draft tetap ada beserta salinan revisinya.
+        $this->assertSame(1, ContractAmendment::query()->count());
+        $this->assertNotNull(ContractAmendment::query()->find($amendment->id));
+        $copy = $amendment->rabRevision()->sole();
+        $this->assertSame($copyId, (int) $copy->id);
+        $this->assertSame('Draft', $copy->status);
         $this->assertSame(2, $copy->items()->count());
     }
 

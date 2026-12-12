@@ -11,7 +11,6 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use DomainException;
 use Filament\Actions\Action;
-use Filament\Actions\DeleteAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -39,6 +38,12 @@ use Illuminate\Validation\ValidationException;
  * dengan mengedit item revisi salinan lewat RabItemResource, bukan
  * lewat amendment; karena itu permission
  * contract.amendments.update tidak ada di katalog (preflight C-12).
+ * Aksi hapus juga TIDAK disediakan (fix wave final): menghapus
+ * amendment Draft/Rejected akan meninggalkan revisi salinannya
+ * yatim — amendment beserta salinannya tetap ada dan mengikuti
+ * jalur normal (salinan hanya berubah lewat jalur
+ * amendment/revision existing); permission
+ * contract.amendments.delete dicabut dari katalog.
  * Gerbang policy mengikuti ContractAmendmentPolicy (baca lenient
  * terhadap kontrak induk; aksi submit digerbang scope strict +
  * gerbang pengajuan approval rab_revision, service memeriksa ulang).
@@ -255,7 +260,6 @@ class ContractAmendmentResource extends Resource
                             'Anda tidak berhak mengajukan adendum ini.',
                         );
                     }),
-                DeleteAction::make(),
             ])
             ->bulkActions([
                 //

@@ -11,10 +11,12 @@ use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
  * digerbang contract.amendments.view dengan scope lenient
  * (withinReadScope) terhadap kontrak induknya; create digerbang
  * contract.amendments.create (scope strict terhadap kontrak
- * ditegakkan ContractAmendmentService saat pembuatan); delete
- * digerbang contract.amendments.delete dengan scope strict
- * terhadap kontrak dan hanya untuk amendment yang belum final
- * (Draft/Rejected — amendment Approved adalah catatan finansial).
+ * ditegakkan ContractAmendmentService saat pembuatan). Delete
+ * selalu false (fix wave final): amendment tidak punya permukaan
+ * hapus — menghapus amendment Draft/Rejected akan meninggalkan
+ * revisi salinannya yatim; permission
+ * contract.amendments.delete dicabut dari katalog dan tidak ada
+ * DeleteAction di resource, sehingga tidak ada permission yatim.
  *
  * Tidak ada permission/ability `update`: resource Task 12 memang
  * tidak menyediakan form edit amendment (isi VO diubah lewat item
@@ -49,11 +51,10 @@ class ContractAmendmentPolicy
 
     public function delete(User $user, ContractAmendment $amendment): bool
     {
-        $contract = $amendment->contract;
-
-        return $contract !== null
-            && $user->can('contract.amendments.delete')
-            && $this->withinScope($user, $contract)
-            && $amendment->status !== ContractAmendment::STATUS_APPROVED;
+        // Selalu false: tidak ada permukaan delete untuk amendment
+        // (lihat docblock kelas) — ability ini dipertahankan
+        // eksplisit-false agar penolakan deterministik dan tidak
+        // bergantung pada absence method di Gate.
+        return false;
     }
 }
