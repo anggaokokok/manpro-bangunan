@@ -22,6 +22,7 @@ use App\Domains\Engineering\Filament\Resources\ScheduleTaskResource;
 use App\Domains\Engineering\Filament\Resources\ShopDrawingResource;
 use App\Domains\Engineering\Filament\Resources\TechnicalSpecificationResource;
 use App\Domains\Field\Filament\Resources\DailyReportResource;
+use App\Domains\Field\Filament\Resources\OpnamePeriodResource;
 use App\Domains\Field\Filament\Resources\ProgressEntryResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
@@ -129,6 +130,7 @@ class AdminPanelProvider extends PanelProvider
                 PayableResource::class,
                 DailyReportResource::class,
                 ProgressEntryResource::class,
+                OpnamePeriodResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

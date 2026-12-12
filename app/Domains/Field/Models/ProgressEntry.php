@@ -30,17 +30,17 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * ruling K3). `cumulative_volume` adalah snapshot kumulatif
  * Approved sesudah entry ini dan selalu null di sini — diisi
  * Task 5 saat Approved. `opname_period_id` lahir tanpa FK
- * constraint (ruling K1; tabel opname_periods lahir Task 4, yang
- * menambahkan FK penutup dan relasi `opnamePeriod()`); kolom itu
- * selalu null di task ini. `verified_by`/`submitted_at`/
- * `approved_at` juga diisi Task 4-5.
+ * constraint (ruling K1); Task 4 menambahkan tabel
+ * opname_periods, FK penutupnya, dan relasi `opnamePeriod()` —
+ * kelompok diisi OpnamePeriodService (addEntries) dan jalur
+ * Task 4-5 mengisi `submitted_at` pada submit kelompok.
+ * `verified_by`/`approved_at` diisi Task 5.
  *
  * Relasi bukti `attachments()` terfilter ke keempat tipe bukti
  * dan gate §7.2 di ProgressEvidenceService (Task 3) — fondasi
  * Task 2 sengaja tidak memeriksa gate shop drawing/foto apa pun
- * saat create. Titik ekstensi berikutnya (bukan bagian task
- * ini):
- * - Task 4 mendeklarasikan relasi `opnamePeriod()`.
+ * saat create. Relasi `opnamePeriod()` dideklarasikan Task 4
+ * bersama FK penutupnya (ruling K1).
  *
  * `company_id`/`branch_id` selalu diturunkan dari proyek
  * (bukan dari form); `measured_by` adalah aktor pembuat atau
@@ -152,6 +152,18 @@ class ProgressEntry extends Model
     public function rabItem(): BelongsTo
     {
         return $this->belongsTo(RabItem::class);
+    }
+
+    /**
+     * Kelompok opname periode pemilik entry ini (FK
+     * `opname_period_id`, FK penutup Task 4 ruling K1); null
+     * selama entry belum dikelompokkan.
+     *
+     * @return BelongsTo<OpnamePeriod, $this>
+     */
+    public function opnamePeriod(): BelongsTo
+    {
+        return $this->belongsTo(OpnamePeriod::class);
     }
 
     /**

@@ -12,6 +12,7 @@ use App\Domains\Field\Filament\Resources\Pages\CreateProgressEntry;
 use App\Domains\Field\Filament\Resources\Pages\EditProgressEntry;
 use App\Domains\Field\Filament\Resources\Pages\ViewProgressEntry;
 use App\Domains\Field\Models\DailyReport;
+use App\Domains\Field\Models\OpnamePeriod;
 use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Field\Services\DailyReportService;
 use App\Domains\Field\Services\ProgressEntryService;
@@ -117,11 +118,16 @@ class ProgressEvidenceTest extends TestCase
         $report = $this->draftReport($company, $branch, $project, $actor, '2026-03-05');
         $service = app(ProgressEvidenceService::class);
 
-        // Entry pertama Submitted dalam kelompok opname 101.
+        // Entry pertama Submitted dalam satu kelompok opname
+        // (periode nyata sejak FK penutup Task 4 ruling K1).
+        $group = OpnamePeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'project_id' => $project->id,
+        ]);
         $first = $this->draftEntry($report, $item, $actor, '10.0000');
         $first->forceFill([
             'status' => ProgressEntry::STATUS_SUBMITTED,
-            'opname_period_id' => 101,
+            'opname_period_id' => $group->id,
         ]);
         $first->saveQuietly();
 
@@ -162,9 +168,18 @@ class ProgressEvidenceTest extends TestCase
         // pertama (kewajiban di entry pertama kelompok), sedangkan
         // entry kelompok lain/tanpa kelompok tanpa predecessor
         // Submitted/Approved tetap entry pertama.
-        $first = $this->recordEntry($company, $branch, $project, $actor, $report, $item, '10.0000', ProgressEntry::STATUS_DRAFT, 202);
-        $sameGroup = $this->recordEntry($company, $branch, $project, $actor, $report, $item, '10.0000', ProgressEntry::STATUS_DRAFT, 202);
-        $otherGroup = $this->recordEntry($company, $branch, $project, $actor, $report, $item, '10.0000', ProgressEntry::STATUS_DRAFT, 203);
+        // Dua kelompok opname nyata (FK penutup Task 4 ruling K1).
+        $groupA = OpnamePeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'project_id' => $project->id,
+        ]);
+        $groupB = OpnamePeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'project_id' => $project->id,
+        ]);
+        $first = $this->recordEntry($company, $branch, $project, $actor, $report, $item, '10.0000', ProgressEntry::STATUS_DRAFT, $groupA->id);
+        $sameGroup = $this->recordEntry($company, $branch, $project, $actor, $report, $item, '10.0000', ProgressEntry::STATUS_DRAFT, $groupA->id);
+        $otherGroup = $this->recordEntry($company, $branch, $project, $actor, $report, $item, '10.0000', ProgressEntry::STATUS_DRAFT, $groupB->id);
         $ungrouped = $this->recordEntry($company, $branch, $project, $actor, $report, $item, '10.0000', ProgressEntry::STATUS_DRAFT, null);
 
         $this->assertTrue($service->requiresBeforePhoto($first));

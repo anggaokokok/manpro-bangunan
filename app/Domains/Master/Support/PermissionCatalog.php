@@ -209,6 +209,17 @@ class PermissionCatalog
             'field.progress-entries.view',
             'field.progress-entries.create',
             'field.progress-entries.update',
+            // Field (Task 4 Tahap 5): hanya permission yang
+            // permukaannya ada di resource kelompok opname —
+            // view (list/view), create (halaman create lewat
+            // service), update (aksi tambah/kurangi entry).
+            // `delete` sengaja TIDAK di-seed: tidak ada
+            // permukaan hapus kelompok. Aksi submit digerbang
+            // approvals.requests.submit existing (policy submit
+            // resource), bukan permission baru.
+            'field.opname-periods.view',
+            'field.opname-periods.create',
+            'field.opname-periods.update',
         ];
     }
 }
