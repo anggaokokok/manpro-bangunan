@@ -6,6 +6,8 @@ use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Models\AuditLog;
+use App\Domains\Platform\Numbering\Filament\Resources\Pages\CreateDocumentNumberTemplate;
+use App\Domains\Platform\Numbering\Filament\Resources\Pages\EditDocumentNumberTemplate;
 use App\Domains\Platform\Numbering\Models\DocumentNumberSequence;
 use App\Domains\Platform\Numbering\Models\DocumentNumberTemplate;
 use App\Domains\Platform\Numbering\Models\IssuedDocumentNumber;
@@ -17,6 +19,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
+use Livewire\Livewire;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -253,10 +256,15 @@ class DocumentNumberingTest extends TestCase
     public function test_number_allocation_writes_number_allocated_audit(): void
     {
         $company = Company::factory()->create(['code' => 'KNS']);
+        $branch = Branch::factory()->create(['company_id' => $company->id, 'code' => 'JKT']);
+        $otherCompany = Company::factory()->create(['code' => 'KNB']);
+        $otherActor = User::factory()->create(['company_id' => $otherCompany->id, 'branch_id' => null]);
+        $this->useCompanyContext($otherActor);
+
         $at = new \DateTimeImmutable('2026-03-01');
         $service = app(DocumentNumberService::class);
 
-        $number = $service->next($company->id, null, null, 'INV', null, $at);
+        $number = $service->next($company->id, $branch->id, null, 'INV', null, $at);
         $registry = IssuedDocumentNumber::query()->where('number', $number)->firstOrFail();
 
         $audit = AuditLog::query()
@@ -269,6 +277,11 @@ class DocumentNumberingTest extends TestCase
         $this->assertSame($number, $audit->after['number']);
         $this->assertSame($company->id, $audit->context['company_id']);
         $this->assertSame('INV', $audit->context['document_type']);
+
+        // Kolom scope audit mengikuti company/cabang alokasi, bukan konteks
+        // aktor company lain yang sedang aktif.
+        $this->assertSame($company->id, (int) $audit->company_id);
+        $this->assertSame($branch->id, (int) $audit->branch_id);
     }
 
     public function test_template_policy_gated_by_permission_and_company_branch_scope(): void
@@ -364,5 +377,143 @@ class DocumentNumberingTest extends TestCase
         $outsider->assignRole('Keuangan');
 
         $this->actingAs($outsider)->get('/admin/document-number-templates')->assertForbidden();
+    }
+
+    public function test_bound_actor_create_cannot_produce_global_template(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $companyA = Company::factory()->create(['code' => 'KNS']);
+        $companyB = Company::factory()->create(['code' => 'KNB']);
+        $direksiA = User::factory()->create(['company_id' => $companyA->id, 'branch_id' => null]);
+        $direksiA->assignRole('Direksi');
+        $this->actingAs($direksiA);
+
+        Livewire::test(CreateDocumentNumberTemplate::class)
+            ->fillForm([
+                'company_id' => null,
+                'branch_id' => null,
+                'project_code' => null,
+                'document_type' => 'INV',
+                'template' => 'BOUND-{SEQ}',
+                'is_default' => true,
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $this->assertDatabaseHas('document_number_templates', [
+            'company_id' => $companyA->id,
+            'document_type' => 'INV',
+            'template' => 'BOUND-{SEQ}',
+        ]);
+        $this->assertSame(0, DocumentNumberTemplate::query()->whereNull('company_id')->count());
+
+        // Submit company lain ditolak validasi opsi relationship yang
+        // ter-scope ke company aktor; tidak ada baris tercipta sama sekali.
+        Livewire::test(CreateDocumentNumberTemplate::class)
+            ->fillForm([
+                'company_id' => $companyB->id,
+                'branch_id' => null,
+                'project_code' => null,
+                'document_type' => 'BA',
+                'template' => 'BOUND2-{SEQ}',
+                'is_default' => true,
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['company_id']);
+
+        $this->assertDatabaseMissing('document_number_templates', [
+            'document_type' => 'BA',
+            'template' => 'BOUND2-{SEQ}',
+        ]);
+    }
+
+    public function test_bound_actor_edit_cannot_make_template_global(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $companyA = Company::factory()->create(['code' => 'KNS']);
+        $companyB = Company::factory()->create(['code' => 'KNB']);
+        $templateA = DocumentNumberTemplate::query()->create([
+            'company_id' => $companyA->id,
+            'branch_id' => null,
+            'project_code' => null,
+            'document_type' => 'INV',
+            'template' => '{COMPANY}-{SEQ}',
+            'is_default' => true,
+        ]);
+
+        $direksiA = User::factory()->create(['company_id' => $companyA->id, 'branch_id' => null]);
+        $direksiA->assignRole('Direksi');
+        $this->actingAs($direksiA);
+
+        Livewire::test(EditDocumentNumberTemplate::class, ['record' => $templateA->getRouteKey()])
+            ->fillForm([
+                'company_id' => null,
+                'branch_id' => null,
+                'project_code' => null,
+                'document_type' => 'INV',
+                'template' => 'EDITED-{SEQ}',
+                'is_default' => true,
+            ])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame($companyA->id, (int) $templateA->refresh()->company_id);
+        $this->assertSame(0, DocumentNumberTemplate::query()->whereNull('company_id')->count());
+
+        Livewire::test(EditDocumentNumberTemplate::class, ['record' => $templateA->getRouteKey()])
+            ->fillForm([
+                'company_id' => $companyB->id,
+                'branch_id' => null,
+                'project_code' => null,
+                'document_type' => 'INV',
+                'template' => 'EDITED2-{SEQ}',
+                'is_default' => true,
+            ])
+            ->call('save')
+            ->assertHasFormErrors(['company_id']);
+
+        $this->assertSame($companyA->id, (int) $templateA->refresh()->company_id);
+        $this->assertSame('EDITED-{SEQ}', $templateA->template);
+    }
+
+    public function test_platform_actor_can_create_global_template(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $platform = User::factory()->create(['company_id' => null, 'branch_id' => null]);
+        $platform->assignRole('Direksi');
+        $this->actingAs($platform);
+
+        Livewire::test(CreateDocumentNumberTemplate::class)
+            ->fillForm([
+                'company_id' => null,
+                'branch_id' => null,
+                'project_code' => null,
+                'document_type' => 'GO',
+                'template' => 'GLOBAL-{SEQ}',
+                'is_default' => true,
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $global = DocumentNumberTemplate::query()->whereNull('company_id')->firstOrFail();
+        $this->assertSame('GLOBAL-{SEQ}', $global->template);
+
+        Livewire::test(EditDocumentNumberTemplate::class, ['record' => $global->getRouteKey()])
+            ->fillForm([
+                'company_id' => null,
+                'branch_id' => null,
+                'project_code' => null,
+                'document_type' => 'GO',
+                'template' => 'GLOBAL2-{SEQ}',
+                'is_default' => true,
+            ])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertNull($global->refresh()->company_id);
+        $this->assertSame('GLOBAL2-{SEQ}', $global->template);
     }
 }

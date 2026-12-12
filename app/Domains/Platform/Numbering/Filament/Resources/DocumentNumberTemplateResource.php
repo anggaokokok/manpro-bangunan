@@ -52,24 +52,61 @@ class DocumentNumberTemplateResource extends Resource
         return $query;
     }
 
+    /**
+     * Paksa company_id mengikuti company aktor terikat, apa pun isi form
+     * yang disubmit. Template global (company_id null) hanya boleh dibuat
+     * aktor platform (company_id null); tanpa pemaksaan ini Direksi
+     * terikat dapat mengosongkan company lewat create/edit dan template
+     * buatannya memengaruhi company lain — bertentangan dengan withinScope
+     * policy bahwa baris global hanya untuk platform.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function forceCompanyForBoundActor(array $data, User $actor): array
+    {
+        if ($actor->company_id !== null) {
+            $data['company_id'] = (int) $actor->company_id;
+        }
+
+        return $data;
+    }
+
     public static function form(Schema $schema): Schema
     {
+        $actor = auth()->user();
+        $isBoundActor = $actor instanceof User && $actor->company_id !== null;
+
+        $companySelect = Select::make('company_id')
+            ->relationship('company', 'name', function (Builder $query): Builder {
+                $actor = auth()->user();
+
+                if ($actor instanceof User && $actor->company_id !== null) {
+                    $query->whereKey((int) $actor->company_id);
+                }
+
+                return $query;
+            })
+            ->searchable()
+            ->preload();
+
+        if ($isBoundActor) {
+            // Sengaja tanpa required(): field disabled tidak ikut validasi/
+            // dehidrasi, dan nilai validnya dipaksakan mutateFormData* di
+            // halaman create/edit — bukan mengandalkan isi form semata.
+            $companySelect
+                ->default((int) $actor->company_id)
+                ->disabled()
+                ->helperText('Otomatis mengikuti company Anda; hanya platform yang dapat membuat template global.');
+        } else {
+            $companySelect
+                ->nullable()
+                ->helperText('Kosong = template global untuk semua company.');
+        }
+
         return $schema
             ->components([
-                Select::make('company_id')
-                    ->relationship('company', 'name', function (Builder $query): Builder {
-                        $actor = auth()->user();
-
-                        if ($actor instanceof User && $actor->company_id !== null) {
-                            $query->whereKey((int) $actor->company_id);
-                        }
-
-                        return $query;
-                    })
-                    ->nullable()
-                    ->helperText('Kosong = template global untuk semua company.')
-                    ->searchable()
-                    ->preload(),
+                $companySelect,
                 Select::make('branch_id')
                     ->relationship('branch', 'code', function (Builder $query): Builder {
                         $actor = auth()->user();

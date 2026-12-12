@@ -8,6 +8,7 @@ use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Numbering\Models\DocumentNumberSequence;
 use App\Domains\Platform\Numbering\Models\DocumentNumberTemplate;
 use App\Domains\Platform\Numbering\Models\IssuedDocumentNumber;
+use App\Domains\Platform\Support\CompanyContext;
 use DateTimeImmutable;
 use DomainException;
 use Illuminate\Database\Eloquent\Builder;
@@ -51,6 +52,7 @@ class DocumentNumberService
 
     public function __construct(
         private readonly AuditLogger $auditLogger,
+        private readonly CompanyContext $companyContext,
     ) {}
 
     /**
@@ -101,6 +103,16 @@ class DocumentNumberService
      * bucket pertama yang konkuren tidak meng-abort transaksi PostgreSQL
      * saat konflik unik; penguncian tetap lewat lockForUpdate.
      *
+     * AuditLogger Task 4 mengisi kolom company_id/branch_id audit dari
+     * CompanyContext, sedangkan payload context log ini selalu membawa
+     * company/cabang alokasi. Agar kolom scope audit dan payload tidak
+     * tertukar saat konteks pemanggil kosong atau milik company lain,
+     * panggilan log dibungkus runWith(company/cabang alokasi, aktor
+     * dipertahankan) sesaat — konteks lama dipulihkan oleh runWith.
+     * Audit tetap ditulis di dalam DB::transaction alokasi pada koneksi
+     * default yang sama (model AuditLog tidak menetapkan koneksi lain),
+     * sehingga registry dan audit ter-commit/rollback atomik bersama.
+     *
      * @param  array{company: Company, branchId: int|null, branchKey: string, projectKey: string, documentType: string, year: int, at: DateTimeImmutable}  $context
      */
     private function allocateNumber(array $context, string $templateString): string
@@ -146,22 +158,32 @@ class DocumentNumberService
             'issued_at' => $context['at']->format('Y-m-d H:i:s'),
         ]);
 
-        $this->auditLogger->log(
-            'number_allocated',
-            IssuedDocumentNumber::class,
-            (int) $registry->id,
-            null,
-            ['number' => $number],
-            null,
-            [
-                'company_id' => (int) $context['company']->id,
-                'branch_id' => $context['branchId'],
-                'branch_key' => $context['branchKey'],
-                'project_key' => $context['projectKey'],
-                'document_type' => $context['documentType'],
-                'year' => $context['year'],
-                'sequence' => $value,
-            ],
+        $contextUser = $this->companyContext->user();
+        $contextUserId = $contextUser !== null ? (int) $contextUser->getAuthIdentifier() : null;
+
+        $this->companyContext->runWith(
+            (int) $context['company']->id,
+            $context['branchId'],
+            $contextUserId,
+            function () use ($context, $registry, $number, $value): void {
+                $this->auditLogger->log(
+                    'number_allocated',
+                    IssuedDocumentNumber::class,
+                    (int) $registry->id,
+                    null,
+                    ['number' => $number],
+                    null,
+                    [
+                        'company_id' => (int) $context['company']->id,
+                        'branch_id' => $context['branchId'],
+                        'branch_key' => $context['branchKey'],
+                        'project_key' => $context['projectKey'],
+                        'document_type' => $context['documentType'],
+                        'year' => $context['year'],
+                        'sequence' => $value,
+                    ],
+                );
+            },
         );
 
         return $number;
