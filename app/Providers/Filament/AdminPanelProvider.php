@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Domains\Contract\Filament\Resources\ContractResource;
 use App\Domains\Contract\Filament\Resources\ProjectResource;
 use App\Domains\Documents\Filament\Resources\DocumentAttachmentResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
@@ -77,6 +78,7 @@ class AdminPanelProvider extends PanelProvider
                 WorkItemCategoryResource::class,
                 WorkItemResource::class,
                 ProjectResource::class,
+                ContractResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

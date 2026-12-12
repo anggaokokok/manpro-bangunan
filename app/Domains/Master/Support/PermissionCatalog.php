@@ -74,6 +74,10 @@ class PermissionCatalog
             'contract.projects.update',
             'contract.projects.delete',
             'contract.projects.close',
+            'contract.contracts.view',
+            'contract.contracts.create',
+            'contract.contracts.update',
+            'contract.contracts.delete',
         ];
     }
 }

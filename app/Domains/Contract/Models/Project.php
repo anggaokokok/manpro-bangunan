@@ -12,6 +12,7 @@ use App\Domains\Platform\Support\HasCompanyBranch;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -30,8 +31,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * PRJ bila pemanggil memberi null) dan periode memakai (string) id
  * proyek (sentinel ALL). Keduanya tidak disalin silang.
  *
- * Relasi contract() sengaja belum didefinisikan di task ini: tabel
- * kontrak lahir pada Task 3, yang menambah relasi itu.
+ * Relasi contract() (Task 3) adalah sisi terbalik FK kanonis tunggal
+ * contracts.project_id UNIQUE; tidak ada kolom projects.contract_id.
  */
 class Project extends Model
 {
@@ -130,5 +131,13 @@ class Project extends Model
     public function projectManager(): BelongsTo
     {
         return $this->belongsTo(User::class, 'project_manager_id');
+    }
+
+    /**
+     * @return HasOne<Contract, $this>
+     */
+    public function contract(): HasOne
+    {
+        return $this->hasOne(Contract::class);
     }
 }

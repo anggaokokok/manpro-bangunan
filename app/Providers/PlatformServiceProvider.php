@@ -2,7 +2,11 @@
 
 namespace App\Providers;
 
+use App\Domains\Contract\Models\Contract;
+use App\Domains\Contract\Models\ContractGuarantee;
 use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Policies\ContractGuaranteePolicy;
+use App\Domains\Contract\Policies\ContractPolicy;
 use App\Domains\Contract\Policies\ProjectPolicy;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Policies\DocumentAttachmentPolicy;
@@ -61,6 +65,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ApprovalChainConfig::class, ApprovalChainConfigPolicy::class);
         Gate::policy(ApprovalDelegation::class, ApprovalDelegationPolicy::class);
         Gate::policy(Project::class, ProjectPolicy::class);
+        Gate::policy(Contract::class, ContractPolicy::class);
+        Gate::policy(ContractGuarantee::class, ContractGuaranteePolicy::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([BackupCommand::class, RestoreTestCommand::class]);
