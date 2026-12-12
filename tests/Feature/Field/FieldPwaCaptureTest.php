@@ -108,6 +108,12 @@ class FieldPwaCaptureTest extends TestCase
             'company_id' => $company->id, 'branch_id' => $branch->id,
             'name' => 'NonaktifMati', 'is_active' => false,
         ]);
+        // Proyek ber-branch tetap menawarkan master branch-null
+        // (rumus existing: branch_id null atau sama dengan proyek).
+        Worker::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null,
+            'name' => 'NetralBekerja', 'is_active' => true,
+        ])->forceFill(['branch_id' => null])->save();
         Equipment::factory()->create([
             'company_id' => $company->id, 'branch_id' => $branch->id,
             'name' => 'ExcavatorAktif', 'is_active' => true,
@@ -123,6 +129,7 @@ class FieldPwaCaptureTest extends TestCase
             ->assertDontSee('RABDRAF7')
             ->assertDontSee('RABSUPER')
             ->assertSee('AktifBekerja')
+            ->assertSee('NetralBekerja')
             ->assertDontSee('NonaktifMati')
             ->assertSee('ExcavatorAktif')
             ->assertDontSee('CraneMati');
@@ -146,21 +153,97 @@ class FieldPwaCaptureTest extends TestCase
             ->assertDontSee('PRJASING');
     }
 
-    public function test_capture_page_stamps_queue_owner_and_never_auto_resends_conflicts(): void
+    public function test_capture_page_branch_null_project_only_offers_branch_null_masters(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $branch = Branch::factory()->create(['company_id' => $company->id, 'code' => 'JKT']);
+        $otherBranch = Branch::factory()->create(['company_id' => $company->id, 'code' => 'BKS']);
+        Project::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null,
+            'code' => 'PRJNB777', 'status' => Project::STATUS_ACTIVE,
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $actor->givePermissionTo([
+            'field.daily-reports.view', 'field.daily-reports.create',
+            'field.progress-entries.view', 'field.progress-entries.create',
+        ]);
+        $this->useCompanyContext($actor);
+
+        // Aturan usable kanonis: entitas branch_id null boleh;
+        // selain itu wajib sama dengan branch proyek. Untuk
+        // proyek branch-null, hanya master branch-null.
+        // Hook creating HasCompanyBranch mengisi branch_id dari
+        // konteks bila null; paksa null sesudah create agar
+        // fixture benar-benar branch-null.
+        Worker::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null,
+            'name' => 'NetralCabangNull', 'is_active' => true,
+        ])->forceFill(['branch_id' => null])->save();
+        Worker::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'name' => 'JakartaCabangSaja', 'is_active' => true,
+        ]);
+        Equipment::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null,
+            'name' => 'AlatNetralNull', 'is_active' => true,
+        ])->forceFill(['branch_id' => null])->save();
+        Equipment::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $otherBranch->id,
+            'name' => 'AlatBekasiSaja', 'is_active' => true,
+        ]);
+        Subcontractor::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'name' => 'SubkonJakartaSaja', 'is_active' => true,
+        ]);
+
+        $this->actingAs($actor)->get('/field/capture')
+            ->assertOk()
+            ->assertSee('PRJNB777')
+            ->assertSee('NetralCabangNull')
+            ->assertSee('AlatNetralNull')
+            ->assertDontSee('JakartaCabangSaja')
+            ->assertDontSee('AlatBekasiSaja')
+            ->assertDontSee('SubkonJakartaSaja');
+    }
+
+    public function test_capture_page_hides_foreign_queue_items_but_retains_them_for_owner(): void
     {
         [$company, $branch, $project, $closedProject, $actor] = $this->scenario();
         $this->useCompanyContext($actor);
 
-        // K6 owner-guard: client_uuid stabil per item antrean,
-        // item dicap pemilik sesi saat tangkap, item asing
-        // dibersihkan (bukan disinkronkan lintas-user), dan
-        // hanya item pending yang dikirim — konflik terlihat,
-        // tidak dikirim ulang otomatis.
+        // Ruling owner-guard fix round 1/5: TAHAN-TERSEMBUNYI,
+        // bukan purge — item dicap pemilik sesi saat tangkap;
+        // render/sync hanya menyaring isOwnItem (pemilik sesi
+        // sekarang), item asing tetap di IndexedDB untuk
+        // pemiliknya saat login kembali, dan hanya item
+        // pending pemilik sendiri yang dikirim (konflik tidak
+        // dikirim ulang otomatis). Harness HTTP hanya dapat
+        // membuktikan penanda Blade/JS ini, bukan runtime
+        // browser-nya.
         $this->actingAs($actor)->get('/field/capture')
             ->assertOk()
             ->assertSee('owner_user_id')
             ->assertSee('owner_company_id')
+            ->assertSee('isOwnItem')
+            ->assertDontSee('purgeForeignItems')
             ->assertSee("'pending'", false);
+    }
+
+    public function test_capture_page_preserves_row_selection_and_blocks_partial_rows(): void
+    {
+        [$company, $branch, $project, $closedProject, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+
+        // fillOptions mempertahankan nilai terpilih yang masih
+        // ada di opsi; baris parsial (punya berkas/sebagian
+        // field) divalidasi dengan pesan terlihat dan item
+        // tidak disimpan — tidak ada filter senyap baris isi.
+        $this->actingAs($actor)->get('/field/capture')
+            ->assertOk()
+            ->assertSee('previousValue')
+            ->assertSee('Baris progres belum lengkap')
+            ->assertSee('tidak disimpan');
     }
 
     public function test_service_worker_never_caches_admin_or_sync_and_purges_on_logout(): void

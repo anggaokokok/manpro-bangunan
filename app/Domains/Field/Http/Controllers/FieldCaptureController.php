@@ -26,7 +26,8 @@ use Illuminate\Http\Request;
  * lenient, proyek Closed dikecualikan), per proyek RabItem dari
  * revisi Approved saja, serta master aktif se-company yang
  * kompatibel scope proyek (company sama dengan proyek;
- * branch_id null atau sama dengan branch proyek — aturan
+ * branch_id null atau sama dengan branch proyek, dan untuk
+ * proyek branch-null hanya master branch-null — aturan
  * usable yang sama dengan DailyReportService). Identitas
  * pemilik sesi (user id + company id) dicap ke setiap item
  * antrean IndexedDB oleh halaman (ruling K6 owner-guard) dan
@@ -104,8 +105,10 @@ class FieldCaptureController extends Controller
 
     /**
      * Master aktif (Worker/Subcontractor/Equipment) yang
-     * kompatibel scope proyek: se-company dengan proyek dan
-     * branch_id null atau sama dengan branch proyek.
+     * kompatibel scope proyek dengan aturan usable kanonis:
+     * se-company dengan proyek, dan branch_id entitas null
+     * atau sama dengan branch proyek — untuk proyek
+     * branch-null berarti hanya master branch-null.
      *
      * @param  class-string<Worker|Subcontractor|Equipment>  $modelClass
      * @return list<array{id: int, code: string, name: string}>
@@ -124,6 +127,8 @@ class FieldCaptureController extends Controller
                 $constraint->whereNull('branch_id')
                     ->orWhere('branch_id', $project->getAttribute('branch_id'));
             });
+        } else {
+            $query->whereNull('branch_id');
         }
 
         return $query->get(['id', 'code', 'name'])

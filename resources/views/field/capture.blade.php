@@ -77,8 +77,9 @@
         // Di-cap dari sesi server saat halaman dimuat (ruling K6
         // owner-guard): setiap item antrean membawa owner_user_id
         // dan owner_company_id ini. Item milik pemilik lain di
-        // device yang sama dibersihkan saat halaman dimuat dan
-        // tidak pernah disinkronkan sebagai user sekarang.
+        // device yang sama ditahan tersembunyi di IndexedDB —
+        // tidak dirender dan tidak disinkronkan sebagai user
+        // sekarang; pemiliknya melihatnya lagi saat login kembali.
         const OWNER = {
             owner_user_id: {{ (int) $actorId }},
             owner_company_id: {{ $actorCompanyId === null ? 'null' : (int) $actorCompanyId }},
@@ -144,14 +145,12 @@
                 && item.owner_company_id === OWNER.owner_company_id;
         }
 
-        // Item asing (pemilik lain di device sama) dibersihkan,
-        // tidak disinkronkan dan tidak ditampilkan isinya.
-        function purgeForeignItems() {
-            return allItems().then((items) => Promise.all(
-                items.filter((item) => !isOwnItem(item))
-                    .map((item) => deleteItem(item.client_uuid))
-            ));
-        }
+        // Item asing (pemilik lain di device sama) ditahan
+        // tersembunyi: tetap tersimpan di IndexedDB untuk
+        // pemiliknya — tidak dirender, tidak disinkronkan oleh
+        // sesi sekarang, dan tidak dihapus. Bukti foto yang
+        // belum tersinkron tidak boleh hilang hanya karena
+        // device dipakai orang lain.
 
         function currentProject() {
             const id = Number(document.getElementById('projectSelect').value || 0);
@@ -159,6 +158,11 @@
         }
 
         function fillOptions(select, options, emptyLabel) {
+            // Pertahankan seleksi baris lama bila masih ada di
+            // opsi (refresh dipanggil setiap tambah baris baru);
+            // seleksi dari proyek lain yang tak lagi ada di opsi
+            // memang harus reset.
+            const previousValue = select.value;
             select.innerHTML = '';
             const empty = document.createElement('option');
             empty.value = '';
@@ -170,6 +174,9 @@
                 el.textContent = option.code + ' — ' + option.name;
                 select.appendChild(el);
             });
+            if (previousValue !== '' && options.some((option) => String(option.id) === previousValue)) {
+                select.value = previousValue;
+            }
         }
 
         function refreshRowSelects() {
@@ -253,27 +260,80 @@
             };
         }
 
+        function rowHasFile(row) {
+            return [...row.querySelectorAll('[data-file-type]')]
+                .some((input) => input.files && input.files.length > 0);
+        }
+
+        // Baris yang benar-benar kosong (tak disentuh pengguna)
+        // boleh dilewati; progress_date dikecualikan karena
+        // terisi otomatis dari tanggal laporan.
+        function isEmptyProgressRow(row) {
+            return row.querySelector('[data-role="rab_item_id"]').value === ''
+                && row.querySelector('[data-role="period_volume"]').value.trim() === ''
+                && !rowHasFile(row);
+        }
+
+        // Baris parsial — punya berkas atau sebagian field,
+        // termasuk foto pada baris tanpa item/volume — tidak
+        // pernah dibuang senyap: collectItem mengembalikan
+        // null dengan pesan status terlihat dan item tidak
+        // disimpan, sampai pengguna melengkapi/mengosongkannya.
         function collectItem() {
-            const entries = [...document.querySelectorAll('#progressRows .row')]
-                .map(collectEntries)
-                .filter((entry) => entry.rab_item_id > 0);
-            const manpower = [...document.querySelectorAll('#manpowerRows .row')].map((row) => {
+            const progressRows = [...document.querySelectorAll('#progressRows .row')];
+            for (const row of progressRows) {
+                if (isEmptyProgressRow(row)) continue;
+                if (row.querySelector('[data-role="rab_item_id"]').value === ''
+                    || row.querySelector('[data-role="progress_date"]').value === ''
+                    || row.querySelector('[data-role="period_volume"]').value.trim() === '') {
+                    setStatus('Baris progres belum lengkap: item RAB, tanggal progres, dan volume periode wajib terisi bila baris punya berkas/isi. Item tidak disimpan — lengkapi atau kosongkan baris itu.');
+                    return null;
+                }
+            }
+            const entries = progressRows
+                .filter((row) => !isEmptyProgressRow(row))
+                .map(collectEntries);
+
+            const manpowerRows = [...document.querySelectorAll('#manpowerRows .row')];
+            const manpower = [];
+            for (const row of manpowerRows) {
                 const kind = row.querySelector('[data-role="manpower_kind"]').value;
                 const personId = Number(row.querySelector('[data-role="manpower_person"]').value || 0);
-                return {
+                const headcountRaw = row.querySelector('[data-role="headcount"]').value;
+                const trade = row.querySelector('[data-role="trade"]').value.trim();
+                if (personId === 0 && trade === '' && headcountRaw === '1') continue;
+                const headcount = Number(headcountRaw);
+                if (personId === 0 || !Number.isInteger(headcount) || headcount < 1) {
+                    setStatus('Baris manpower belum lengkap: personel dan headcount (>= 1) wajib terisi bila baris punya isi. Item tidak disimpan — lengkapi atau kosongkan baris itu.');
+                    return null;
+                }
+                manpower.push({
                     kind: kind,
                     worker_id: kind === 'worker' ? personId : null,
                     subcontractor_id: kind === 'subcontractor' ? personId : null,
-                    headcount: Number(row.querySelector('[data-role="headcount"]').value || 1),
-                    trade: row.querySelector('[data-role="trade"]').value.trim() || null,
+                    headcount: headcount,
+                    trade: trade || null,
                     notes: null,
-                };
-            }).filter((row) => row.worker_id || row.subcontractor_id);
-            const equipment = [...document.querySelectorAll('#equipmentRows .row')].map((row) => ({
-                equipment_id: Number(row.querySelector('[data-role="equipment_id"]').value || 0),
-                operating_hours: row.querySelector('[data-role="operating_hours"]').value.trim(),
-                notes: row.querySelector('[data-role="notes"]').value.trim() || null,
-            })).filter((row) => row.equipment_id > 0 && row.operating_hours !== '');
+                });
+            }
+
+            const equipmentRows = [...document.querySelectorAll('#equipmentRows .row')];
+            const equipment = [];
+            for (const row of equipmentRows) {
+                const equipmentId = Number(row.querySelector('[data-role="equipment_id"]').value || 0);
+                const hours = row.querySelector('[data-role="operating_hours"]').value.trim();
+                const notes = row.querySelector('[data-role="notes"]').value.trim();
+                if (equipmentId === 0 && hours === '' && notes === '') continue;
+                if (equipmentId === 0 || hours === '') {
+                    setStatus('Baris equipment belum lengkap: equipment dan jam operasi wajib terisi bila baris punya isi. Item tidak disimpan — lengkapi atau kosongkan baris itu.');
+                    return null;
+                }
+                equipment.push({
+                    equipment_id: equipmentId,
+                    operating_hours: hours,
+                    notes: notes || null,
+                });
+            }
 
             return {
                 client_uuid: newUuid(),
@@ -398,8 +458,9 @@
         }
 
         function syncPending() {
-            return purgeForeignItems()
-                .then(allItems)
+            // Hanya item pending milik sesi sekarang yang
+            // dikirim; item asing ditahan tersembunyi apa adanya.
+            return allItems()
                 .then((items) => {
                     const pending = items.filter((item) => isOwnItem(item) && item.status === 'pending');
                     if (pending.length === 0) {
@@ -432,6 +493,10 @@
 
         document.getElementById('saveOffline').addEventListener('click', () => {
             const item = collectItem();
+            if (item === null) {
+                // collectItem sudah menulis pesan baris parsial.
+                return;
+            }
             if (!item.fields.project_id || !item.fields.report_date) {
                 setStatus('Proyek dan tanggal laporan wajib terisi.');
                 return;
@@ -465,10 +530,11 @@
         document.getElementById('reportDate').value = new Date().toISOString().slice(0, 10);
         addProgressRow();
 
-        // Saat halaman dimuat: bersihkan item asing, render
-        // antrean, lalu sinkronkan bila ada antrean pending.
-        purgeForeignItems()
-            .then(renderQueueFromDb)
+        // Saat halaman dimuat: render antrean milik sesi
+        // sekarang (item asing tetap tersembunyi di
+        // IndexedDB), lalu sinkronkan bila ada antrean
+        // pending milik sendiri.
+        renderQueueFromDb()
             .then((items) => {
                 if (items.some((item) => isOwnItem(item) && item.status === 'pending')) {
                     return syncPending();
