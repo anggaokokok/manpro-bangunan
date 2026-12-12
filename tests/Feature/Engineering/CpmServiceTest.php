@@ -187,25 +187,69 @@ class CpmServiceTest extends TestCase
         app(CpmService::class)->calculate($project->id);
     }
 
-    public function test_cancelled_task_in_calculation_set_throws(): void
+    public function test_cancelled_predecessor_is_excluded_and_successor_starts_at_its_release(): void
     {
         $company = Company::factory()->create();
         $project = Project::factory()->create(['company_id' => $company->id]);
-        ScheduleTask::factory()->create(['company_id' => $company->id, 'project_id' => $project->id, 'code' => 'A', 'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-03']);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $schedule = app(ScheduleService::class);
+
+        $a = $schedule->createTask($project->id, ['code' => 'A', 'name' => 'A', 'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-10'], $actor);
+        $b = $schedule->createTask($project->id, ['code' => 'B', 'name' => 'B', 'planned_start_date' => '2026-01-06', 'planned_end_date' => '2026-01-08'], $actor);
+        $schedule->addDependency($b->id, $a->id, 'FS', 0, $actor);
+        $schedule->updateTask($a->id, ['status' => ScheduleTask::STATUS_CANCELLED], $actor);
+
+        // Amendemen live-set: A Cancelled keluar dari node hitung
+        // dan edge A->B diabaikan, sehingga B mulai dari rilisnya
+        // sendiri (6 Jan), bukan tertahan FS dari A (11 Jan).
+        $result = app(CpmService::class)->calculate($project->id);
+
+        $this->assertSame(['B'], array_map(fn ($taskResult): string => $taskResult->code, $result->tasks));
+        $this->assertSame('2026-01-06', $result->tasks[0]->earlyStart);
+        $this->assertSame('2026-01-08', $result->tasks[0]->earlyFinish);
+        $this->assertSame([$b->id], $result->criticalPathTaskIds);
+        $this->assertSame('2026-01-08', $result->projectFinishDate);
+        $this->assertSame(3, $result->totalDurationDays);
+    }
+
+    public function test_isolated_cancelled_task_does_not_poison_project_calculation(): void
+    {
+        $company = Company::factory()->create();
+        $project = Project::factory()->create(['company_id' => $company->id]);
+        $a = ScheduleTask::factory()->create(['company_id' => $company->id, 'project_id' => $project->id, 'code' => 'A', 'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-05']);
         ScheduleTask::factory()->create([
             'company_id' => $company->id, 'project_id' => $project->id, 'code' => 'B',
-            'planned_start_date' => '2026-01-04', 'planned_end_date' => '2026-01-05',
+            'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-20',
             'status' => ScheduleTask::STATUS_CANCELLED,
         ]);
 
-        // Brief diam soal task Cancelled: fail-closed (dispatch Task 8),
-        // bukan diam-diam menghitung subset tanpa task itu.
+        // Task Cancelled terisolasi yang panjang tidak boleh
+        // membatalkan CPM maupun memperpanjang tanggal selesai.
+        $result = app(CpmService::class)->calculate($project->id);
+
+        $this->assertSame(['A'], array_map(fn ($taskResult): string => $taskResult->code, $result->tasks));
+        $this->assertSame([$a->id], $result->criticalPathTaskIds);
+        $this->assertSame('2026-01-05', $result->projectFinishDate);
+        $this->assertSame(5, $result->totalDurationDays);
+    }
+
+    public function test_project_with_only_cancelled_tasks_throws_no_tasks(): void
+    {
+        $company = Company::factory()->create();
+        $project = Project::factory()->create(['company_id' => $company->id]);
+        ScheduleTask::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id, 'code' => 'A',
+            'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-05',
+            'status' => ScheduleTask::STATUS_CANCELLED,
+        ]);
+
+        // Himpunan hidup kosong = tanpa task untuk dihitung.
         $this->expectException(\DomainException::class);
-        $this->expectExceptionMessage('SCHEDULE_TASK_CANCELLED');
+        $this->expectExceptionMessage('SCHEDULE_NO_TASKS');
         app(CpmService::class)->calculate($project->id);
     }
 
-    public function test_archived_predecessor_with_live_dependency_throws_in_project_wide_set(): void
+    public function test_archived_predecessor_edge_is_ignored_and_successor_starts_at_its_release(): void
     {
         $company = Company::factory()->create();
         $project = Project::factory()->create(['company_id' => $company->id]);
@@ -213,16 +257,22 @@ class CpmServiceTest extends TestCase
         $schedule = app(ScheduleService::class);
 
         $a = $schedule->createTask($project->id, ['code' => 'A', 'name' => 'A', 'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-05'], $actor);
-        $b = $schedule->createTask($project->id, ['code' => 'B', 'name' => 'B', 'planned_start_date' => '2026-01-06', 'planned_end_date' => '2026-01-10'], $actor);
+        $b = $schedule->createTask($project->id, ['code' => 'B', 'name' => 'B', 'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-03'], $actor);
         $schedule->addDependency($b->id, $a->id, 'FS', 0, $actor);
         $a->delete();
 
-        // Predecessor terarsip keluar dari himpunan task hidup,
-        // tetapi dependensinya masih hidup: fail-closed, bukan
-        // diam-diam menghitung B tanpa batasan dari A.
-        $this->expectException(\DomainException::class);
-        $this->expectExceptionMessage('SCHEDULE_DEPENDENCY_TASK_MISSING');
-        app(CpmService::class)->calculate($project->id);
+        // Semantik live-set yang sama seperti Cancelled: task
+        // terarsip di luar himpunan hidup sehingga edge-nya
+        // diabaikan dan B mulai dari rilisnya sendiri (1 Jan),
+        // bukan tertahan FS dari A (6 Jan).
+        $result = app(CpmService::class)->calculate($project->id);
+
+        $this->assertSame(['B'], array_map(fn ($taskResult): string => $taskResult->code, $result->tasks));
+        $this->assertSame('2026-01-01', $result->tasks[0]->earlyStart);
+        $this->assertSame('2026-01-03', $result->tasks[0]->earlyFinish);
+        $this->assertSame([$b->id], $result->criticalPathTaskIds);
+        $this->assertSame('2026-01-03', $result->projectFinishDate);
+        $this->assertSame(3, $result->totalDurationDays);
     }
 
     public function test_negative_lag_fs_drives_forward_and_backward_pass(): void

@@ -34,22 +34,23 @@ use Illuminate\Support\Collection;
  * rencana paling awal) dan dikonversi kembali ke Y-m-d di
  * hasil.
  *
- * Fail-closed pada kasus yang tidak dispesifikasikan brief
- * (daripada diam-diam menghitung subset yang berubah makna):
- * task berstatus selain Planned di himpunan hitung ditolak,
- * rentang tanggal terbalik ditolak, tipe dependensi di luar
- * FS/SS/FF/SF ditolak. Pada hitung level proyek, dependensi
- * yang salah satu ujungnya di luar himpunan task hidup proyek
- * (predecessor/successor terarsip, hilang, atau lintas proyek)
- * ditolak, dan edge lintas-revisi (kedua rab_revision_id terisi
- * dan berbeda — keadaan yang dapat lahir lewat updateTask
- * sesudah dependensi dibuat, pointer Task 7) ditolak dengan
- * kode yang sama seperti ScheduleService::
- * SCHEDULE_DEPENDENCY_CROSS_REVISION. Pada hitung terfilter
- * revisi, brief secara eksplisit menetapkan filter: yang
- * dihitung hanya task dengan rab_revision_id itu beserta
- * dependensi di antara mereka, sehingga edge yang melintasi
- * batas filter memang di luar jaringan yang dihitung.
+ * Himpunan hidup CPM adalah task berstatus Planned saja
+ * (amendemen plan atas bacaan literal brief): task Cancelled
+ * dikeluarkan dari node hitung — bukan ditolak dan bukan
+ * dihitung — karena CPM yang menyertakan pekerjaan batal
+ * akan salah lintasan kritis dan durasinya. Edge yang salah
+ * satu ujungnya di luar himpunan hidup (Cancelled, terarsip,
+ * hilang, atau revisi lain pada mode filter) diabaikan: satu
+ * semantik live-set di kedua mode. Satu pengecualian
+ * fail-closed dipertahankan untuk data korup: edge di mana
+ * KEDUA ujung hidup pada hitung level proyek tetapi kedua
+ * rab_revision_id terisi dan berbeda (keadaan ilegal yang
+ * dapat lahir lewat updateTask sesudah dependensi dibuat,
+ * pointer Task 7) ditolak dengan kode yang sama seperti
+ * ScheduleService:: SCHEDULE_DEPENDENCY_CROSS_REVISION.
+ * Rentang tanggal terbalik dan tipe dependensi di luar
+ * FS/SS/FF/SF (hanya dapat lahir lewat factory) juga ditolak
+ * secara defensif sebelum hitung.
  */
 class CpmService
 {
@@ -57,11 +58,9 @@ class CpmService
      * Hitung CPM proyek, opsional hanya untuk task pada satu
      * RabRevision beserta dependensi di antara mereka.
      *
-     * @throws DomainException SCHEDULE_NO_TASKS Bila tidak ada task dalam himpunan hitung
-     * @throws DomainException SCHEDULE_TASK_CANCELLED Bila ada task berstatus selain Planned dalam himpunan hitung
+     * @throws DomainException SCHEDULE_NO_TASKS Bila tidak ada task Planned dalam himpunan hitung
      * @throws DomainException SCHEDULE_TASK_INVALID_DATES Bila planned_end_date lebih awal dari planned_start_date
-     * @throws DomainException SCHEDULE_DEPENDENCY_TASK_MISSING Bila (hitung level proyek) ujung dependensi di luar himpunan task hidup proyek
-     * @throws DomainException SCHEDULE_DEPENDENCY_CROSS_REVISION Bila (hitung level proyek) edge menghubungkan dua revisi berbeda yang sama-sama terisi
+     * @throws DomainException SCHEDULE_DEPENDENCY_CROSS_REVISION Bila (hitung level proyek) edge antar-task hidup menghubungkan dua revisi berbeda yang sama-sama terisi
      * @throws DomainException SCHEDULE_DEPENDENCY_TYPE_INVALID Bila tipe dependensi dalam jaringan di luar FS/SS/FF/SF
      * @throws DomainException SCHEDULE_CYCLE_DETECTED Bila jaringan dependensi mengandung siklus
      */
@@ -115,9 +114,10 @@ class CpmService
     }
 
     /**
-     * Task hidup proyek (terarsip dikecualikan oleh
-     * whereNull deleted_at, pola lookup ScheduleService),
-     * opsional hanya satu revisi RAB.
+     * Himpunan hidup proyek: task Planned yang tidak
+     * terarsip (pola lookup ScheduleService), opsional hanya
+     * satu revisi RAB. Task Cancelled dan task terarsip
+     * tidak pernah menjadi node CPM.
      *
      * @return Collection<int, ScheduleTask>
      */
@@ -127,6 +127,7 @@ class CpmService
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
             ->where('project_id', $projectId)
+            ->where('status', ScheduleTask::STATUS_PLANNED)
             ->orderBy('id');
 
         if ($rabRevisionId !== null) {
@@ -169,7 +170,6 @@ class CpmService
         $releaseById = [];
 
         foreach ($tasks as $task) {
-            $this->assertTaskCalculable($task);
             $start = $this->dateString($task->planned_start_date);
             $end = $this->dateString($task->planned_end_date);
             $duration = $this->dayOffset($start, $end) + 1;
@@ -186,19 +186,14 @@ class CpmService
         return [$taskById, $durationById, $releaseById, $referenceDate];
     }
 
-    private function assertTaskCalculable(ScheduleTask $task): void
-    {
-        if ($task->status !== ScheduleTask::STATUS_PLANNED) {
-            throw new DomainException('SCHEDULE_TASK_CANCELLED');
-        }
-    }
-
     /**
-     * Dependensi jaringan hitung. Level proyek: semua
-     * dependensi proyek, dengan guard fail-closed untuk
-     * ujung di luar himpunan dan edge lintas-revisi.
-     * Terfilter revisi: hanya dependensi dengan kedua ujung
-     * di dalam himpunan (filter eksplisit brief).
+     * Dependensi jaringan hitung: hanya edge dengan kedua
+     * ujung di dalam himpunan hidup. Edge yang menempel pada
+     * task di luar himpunan (Cancelled, terarsip, hilang,
+     * atau revisi lain pada mode filter) diabaikan di kedua
+     * mode. Pengecualian fail-closed: pada hitung level
+     * proyek, edge antar-dua-task-hidup yang kedua
+     * rab_revision_id-nya terisi dan berbeda ditolak.
      *
      * @param  array<int, ScheduleTask>  $taskById
      * @return list<ScheduleTaskDependency>
@@ -217,14 +212,12 @@ class CpmService
         foreach ($dependencies as $dependency) {
             $predecessorId = (int) $dependency->predecessor_task_id;
             $successorId = (int) $dependency->successor_task_id;
-            $predecessorInSet = isset($taskById[$predecessorId]);
-            $successorInSet = isset($taskById[$successorId]);
+
+            if (! isset($taskById[$predecessorId]) || ! isset($taskById[$successorId])) {
+                continue;
+            }
 
             if ($rabRevisionId === null) {
-                if (! $predecessorInSet || ! $successorInSet) {
-                    throw new DomainException('SCHEDULE_DEPENDENCY_TASK_MISSING');
-                }
-
                 $predecessorRevision = $taskById[$predecessorId]->rab_revision_id;
                 $successorRevision = $taskById[$successorId]->rab_revision_id;
 
@@ -233,8 +226,6 @@ class CpmService
                     && (int) $predecessorRevision !== (int) $successorRevision) {
                     throw new DomainException('SCHEDULE_DEPENDENCY_CROSS_REVISION');
                 }
-            } elseif (! $predecessorInSet || ! $successorInSet) {
-                continue;
             }
 
             if (! in_array($dependency->type, ScheduleTaskDependency::TYPES, true)) {
