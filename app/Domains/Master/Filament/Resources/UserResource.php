@@ -5,6 +5,8 @@ namespace App\Domains\Master\Filament\Resources;
 use App\Domains\Master\Filament\Resources\Pages\CreateUser;
 use App\Domains\Master\Filament\Resources\Pages\EditUser;
 use App\Domains\Master\Filament\Resources\Pages\ListUsers;
+use App\Domains\Master\Models\Branch;
+use App\Domains\Master\Models\Role;
 use App\Domains\Master\Models\User;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
@@ -17,10 +19,58 @@ use Filament\Schemas\Schema;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Validation\ValidationException;
 
 class UserResource extends Resource
 {
     protected static ?string $model = User::class;
+
+    /**
+     * Validasi target company/branch/role terhadap scope aktor.
+     * Aktor platform (company_id null) boleh menargetkan semua company,
+     * branch mana pun yang konsisten, dan peran Direksi. Aktor terikat
+     * hanya boleh menargetkan company-nya sendiri, branch dalam company
+     * itu (branch null diizinkan di level ini), dan tidak boleh
+     * menetapkan peran Direksi.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function assertTargetWithinActorScope(array $data, User $actor): void
+    {
+        $companyId = filled($data['company_id'] ?? null) ? (int) $data['company_id'] : null;
+        $branchId = filled($data['branch_id'] ?? null) ? (int) $data['branch_id'] : null;
+        $roleIds = $data['roles'] ?? [];
+
+        $errors = [];
+
+        // Key memakai state path form Filament (data.*) agar error menempel pada field.
+        if ($actor->company_id !== null) {
+            if ($companyId === null || $companyId !== (int) $actor->company_id) {
+                $errors['data.company_id'] = 'User terikat hanya dapat menargetkan user dalam company sendiri.';
+            }
+
+            if ($branchId !== null && $actor->branch_id !== null && $branchId !== (int) $actor->branch_id) {
+                $errors['data.branch_id'] = 'User terikat cabang hanya dapat menargetkan cabang sendiri.';
+            }
+
+            $roleNames = Role::query()->whereIn('id', (array) $roleIds)->pluck('name');
+            if ($roleNames->contains('Direksi')) {
+                $errors['data.roles'] = 'Peran Direksi hanya dapat ditetapkan oleh aktor platform.';
+            }
+        }
+
+        if ($branchId !== null) {
+            $branch = Branch::query()->find($branchId);
+            if ($branch === null || $companyId === null || (int) $branch->company_id !== $companyId) {
+                $errors['data.branch_id'] = 'Branch harus berada dalam company terpilih.';
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
 
     public static function form(Schema $schema): Schema
     {
@@ -40,15 +90,43 @@ class UserResource extends Resource
                     ->dehydrated(fn (?string $state): bool => filled($state))
                     ->maxLength(255),
                 Select::make('company_id')
-                    ->relationship('company', 'name')
+                    ->relationship('company', 'name', function (Builder $query): Builder {
+                        $actor = auth()->user();
+
+                        if ($actor instanceof User && $actor->company_id !== null) {
+                            $query->whereKey((int) $actor->company_id);
+                        }
+
+                        return $query;
+                    })
                     ->searchable()
                     ->preload(),
                 Select::make('branch_id')
-                    ->relationship('branch', 'name')
+                    ->relationship('branch', 'name', function (Builder $query): Builder {
+                        $actor = auth()->user();
+
+                        if ($actor instanceof User && $actor->company_id !== null) {
+                            $query->where('company_id', (int) $actor->company_id);
+
+                            if ($actor->branch_id !== null) {
+                                $query->whereKey((int) $actor->branch_id);
+                            }
+                        }
+
+                        return $query;
+                    })
                     ->searchable()
                     ->preload(),
                 Select::make('roles')
-                    ->relationship('roles', 'name')
+                    ->relationship('roles', 'name', function (Builder $query): Builder {
+                        $actor = auth()->user();
+
+                        if ($actor instanceof User && $actor->company_id !== null) {
+                            $query->where('name', '!=', 'Direksi');
+                        }
+
+                        return $query;
+                    })
                     ->multiple()
                     ->preload(),
                 Toggle::make('is_active')

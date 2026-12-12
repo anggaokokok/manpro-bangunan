@@ -14,7 +14,7 @@ class BranchPolicy
 
     public function view(User $user, Branch $branch): bool
     {
-        return $user->can('platform.branches.manage');
+        return $user->can('platform.branches.manage') && $this->withinScope($user, $branch);
     }
 
     public function create(User $user): bool
@@ -24,11 +24,24 @@ class BranchPolicy
 
     public function update(User $user, Branch $branch): bool
     {
-        return $user->can('platform.branches.manage');
+        return $user->can('platform.branches.manage') && $this->withinScope($user, $branch);
     }
 
     public function delete(User $user, Branch $branch): bool
     {
-        return $user->can('platform.branches.manage');
+        return $user->can('platform.branches.manage') && $this->withinScope($user, $branch);
+    }
+
+    private function withinScope(User $user, Branch $branch): bool
+    {
+        if ($user->company_id === null) {
+            return true;
+        }
+
+        if ((int) $user->company_id !== (int) $branch->company_id) {
+            return false;
+        }
+
+        return $user->branch_id === null || (int) $user->branch_id === (int) $branch->id;
     }
 }

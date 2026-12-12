@@ -12,26 +12,32 @@ class RolePolicy
 
     public function viewAny(User $user): bool
     {
-        return $user->can('platform.roles.manage');
+        return $user->company_id === null && $user->can('platform.roles.manage');
     }
 
     public function view(User $user, Role $model): bool
     {
-        return $user->can('platform.roles.manage') && $this->withinScope($user, $model);
+        return $user->company_id === null
+            && $user->can('platform.roles.manage')
+            && $this->withinScope($user, $model);
     }
 
     public function create(User $user): bool
     {
-        return $user->can('platform.roles.manage');
+        return $user->company_id === null && $user->can('platform.roles.manage');
     }
 
     public function update(User $user, Role $model): bool
     {
-        return $user->can('platform.roles.manage') && $this->withinScope($user, $model);
+        return $user->company_id === null
+            && $user->can('platform.roles.manage')
+            && $this->withinScope($user, $model);
     }
 
     public function delete(User $user, Role $model): bool
     {
-        return $user->can('platform.roles.manage') && $this->withinScope($user, $model);
+        return $user->company_id === null
+            && $user->can('platform.roles.manage')
+            && $this->withinScope($user, $model);
     }
 }

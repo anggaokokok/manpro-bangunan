@@ -8,6 +8,7 @@ use App\Domains\Master\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
+use Database\Seeders\RolesPermissionsSeeder;
 use Tests\Fixtures\ScopedStub;
 use Tests\TestCase;
 
@@ -65,6 +66,86 @@ class CompanyBranchTest extends TestCase
         $context = app(\App\Domains\Platform\Support\CompanyContext::class);
         $this->assertSame($company->id, $context->companyId());
         $this->assertSame($branch->id, $context->branchId());
+    }
+
+    public function test_company_and_branch_policies_isolate_bound_direksi(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $alpha = Company::factory()->create(['name' => 'Alpha Company']);
+        $beta = Company::factory()->create(['name' => 'Beta Company']);
+        $branchAlpha1 = Branch::factory()->create(['company_id' => $alpha->id, 'name' => 'Alpha Branch One']);
+        $branchAlpha2 = Branch::factory()->create(['company_id' => $alpha->id, 'name' => 'Alpha Branch Two']);
+        $branchBeta = Branch::factory()->create(['company_id' => $beta->id, 'name' => 'Beta Branch']);
+
+        $boundDireksi = User::factory()->create(['company_id' => $alpha->id, 'branch_id' => null]);
+        $boundDireksi->assignRole('Direksi');
+
+        $branchDireksi = User::factory()->create(['company_id' => $alpha->id, 'branch_id' => $branchAlpha1->id]);
+        $branchDireksi->assignRole('Direksi');
+
+        $platformDireksi = User::factory()->create(['company_id' => null, 'branch_id' => null]);
+        $platformDireksi->assignRole('Direksi');
+
+        $this->assertTrue($boundDireksi->can('view', $alpha));
+        $this->assertTrue($boundDireksi->can('update', $alpha));
+        $this->assertFalse($boundDireksi->can('view', $beta));
+        $this->assertFalse($boundDireksi->can('update', $beta));
+        $this->assertFalse($boundDireksi->can('delete', $beta));
+        $this->assertFalse($boundDireksi->can('create', Company::class));
+
+        $this->assertTrue($platformDireksi->can('create', Company::class));
+        $this->assertTrue($platformDireksi->can('view', $beta));
+        $this->assertTrue($platformDireksi->can('view', $branchBeta));
+
+        $this->assertTrue($boundDireksi->can('view', $branchAlpha1));
+        $this->assertTrue($boundDireksi->can('view', $branchAlpha2));
+        $this->assertFalse($boundDireksi->can('view', $branchBeta));
+        $this->assertFalse($boundDireksi->can('update', $branchBeta));
+
+        $this->assertTrue($branchDireksi->can('view', $branchAlpha1));
+        $this->assertFalse($branchDireksi->can('view', $branchAlpha2));
+        $this->assertFalse($branchDireksi->can('view', $branchBeta));
+    }
+
+    public function test_company_and_branch_lists_hide_other_company_records_for_bound_direksi(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $alpha = Company::factory()->create(['name' => 'Alpha Company']);
+        $beta = Company::factory()->create(['name' => 'Beta Company']);
+        $branchAlpha = Branch::factory()->create(['company_id' => $alpha->id, 'name' => 'Alpha Branch']);
+        Branch::factory()->create(['company_id' => $beta->id, 'name' => 'Beta Branch']);
+
+        $boundDireksi = User::factory()->create(['company_id' => $alpha->id, 'branch_id' => $branchAlpha->id]);
+        $boundDireksi->assignRole('Direksi');
+
+        $this->actingAs($boundDireksi)->get('/admin/companies')
+            ->assertOk()
+            ->assertSee('Alpha Company')
+            ->assertDontSee('Beta Company');
+        $this->actingAs($boundDireksi)->get('/admin/branches')
+            ->assertOk()
+            ->assertSee('Alpha Branch')
+            ->assertDontSee('Beta Branch');
+        $this->actingAs($boundDireksi)->get('/admin/companies/create')->assertForbidden();
+
+        $platformDireksi = app(\App\Domains\Platform\Support\CompanyContext::class)->runWith(
+            null,
+            null,
+            null,
+            fn () => User::factory()->create(['company_id' => null, 'branch_id' => null]),
+        );
+        $platformDireksi->assignRole('Direksi');
+
+        $this->actingAs($platformDireksi)->get('/admin/companies')
+            ->assertOk()
+            ->assertSee('Alpha Company')
+            ->assertSee('Beta Company');
+        $this->actingAs($platformDireksi)->get('/admin/branches')
+            ->assertOk()
+            ->assertSee('Alpha Branch')
+            ->assertSee('Beta Branch');
     }
 
     public function test_branch_code_unique_per_company_not_globally(): void

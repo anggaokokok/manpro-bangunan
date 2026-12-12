@@ -6,6 +6,7 @@ use App\Domains\Master\Filament\Resources\Pages\CreateBranch;
 use App\Domains\Master\Filament\Resources\Pages\EditBranch;
 use App\Domains\Master\Filament\Resources\Pages\ListBranches;
 use App\Domains\Master\Models\Branch;
+use App\Domains\Master\Models\User;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -17,17 +18,42 @@ use Filament\Schemas\Schema;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 
 class BranchResource extends Resource
 {
     protected static ?string $model = Branch::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        $query = parent::getEloquentQuery();
+        $actor = auth()->user();
+
+        if ($actor instanceof User && $actor->company_id !== null) {
+            $query->where('company_id', (int) $actor->company_id);
+
+            if ($actor->branch_id !== null) {
+                $query->whereKey((int) $actor->branch_id);
+            }
+        }
+
+        return $query;
+    }
 
     public static function form(Schema $schema): Schema
     {
         return $schema
             ->components([
                 Select::make('company_id')
-                    ->relationship('company', 'name')
+                    ->relationship('company', 'name', function (Builder $query): Builder {
+                        $actor = auth()->user();
+
+                        if ($actor instanceof User && $actor->company_id !== null) {
+                            $query->whereKey((int) $actor->company_id);
+                        }
+
+                        return $query;
+                    })
                     ->required()
                     ->searchable()
                     ->preload(),

@@ -6,6 +6,7 @@ use App\Domains\Master\Filament\Resources\Pages\CreateCompany;
 use App\Domains\Master\Filament\Resources\Pages\EditCompany;
 use App\Domains\Master\Filament\Resources\Pages\ListCompanies;
 use App\Domains\Master\Models\Company;
+use App\Domains\Master\Models\User;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\TextInput;
@@ -16,10 +17,23 @@ use Filament\Schemas\Schema;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 
 class CompanyResource extends Resource
 {
     protected static ?string $model = Company::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        $query = parent::getEloquentQuery();
+        $actor = auth()->user();
+
+        if ($actor instanceof User && $actor->company_id !== null) {
+            $query->whereKey((int) $actor->company_id);
+        }
+
+        return $query;
+    }
 
     public static function form(Schema $schema): Schema
     {
