@@ -5,6 +5,7 @@ namespace App\Domains\Master\Services;
 use App\Domains\Master\Models\Material;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Policies\MaterialPolicy;
+use App\Domains\Platform\Support\CompanyContext;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Validation\ValidationException;
 
@@ -16,6 +17,10 @@ use Illuminate\Validation\ValidationException;
  */
 class MaterialService
 {
+    public function __construct(
+        private readonly CompanyContext $companyContext,
+    ) {}
+
     /**
      * Buat material dengan klasifikasi is_critical eksplisit.
      *
@@ -67,6 +72,14 @@ class MaterialService
      * hanya atribut is_critical menghasilkan tepat satu baris audit
      * criticality_changed lewat AuditableObserver.
      *
+     * Update model dibungkus runWith(company/branch material, aktor
+     * eksplisit) mengikuti pola T7/T8: AuditableObserver membaca aktor
+     * dan AuditLogger membaca scope dari CompanyContext, sehingga
+     * actor_id serta company/branch baris audit adalah aktor yang
+     * diotorisasi dan scope material — termasuk bila pemanggil non-HTTP
+     * tanpa konteks, atau konteks ambient milik pihak lain. runWith
+     * mengembalikan konteks lama di finally.
+     *
      * @throws AuthorizationException Bila aktor tidak lolos MaterialPolicy::updateCriticality
      */
     public function updateCriticality(int $materialId, bool $isCritical, User $actor): Material
@@ -83,7 +96,14 @@ class MaterialService
             throw new AuthorizationException('Hanya peran Engineering dengan permission master.materials.set_criticality yang dapat mengubah klasifikasi kritis material.');
         }
 
-        $material->update(['is_critical' => $isCritical]);
+        $this->companyContext->runWith(
+            (int) $material->company_id,
+            $material->branch_id !== null ? (int) $material->branch_id : null,
+            (int) $actor->getAuthIdentifier(),
+            static function () use ($material, $isCritical): void {
+                $material->update(['is_critical' => $isCritical]);
+            },
+        );
 
         return $material;
     }

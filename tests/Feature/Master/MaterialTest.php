@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Master;
 
+use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Material;
 use App\Domains\Master\Models\MaterialCategory;
@@ -108,6 +109,45 @@ class MaterialTest extends TestCase
             ->where('auditable_id', $material->id)
             ->where('event', 'updated')
             ->count());
+    }
+
+    public function test_update_criticality_audit_uses_explicit_actor_and_material_scope_under_foreign_context(): void
+    {
+        // Paket B: konteks ambient berbeda (company lain) tidak boleh
+        // membocorkan actor_id/scope audit; runWith material+aktor
+        // eksplisit menang, dan konteks lama pulih di finally.
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $material = Material::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'is_critical' => false,
+        ]);
+        $engineering = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $engineering->assignRole('Engineering');
+        $engineering->givePermissionTo('master.materials.set_criticality');
+
+        $foreignCompany = Company::factory()->create();
+        $foreignUser = User::factory()->create(['company_id' => $foreignCompany->id]);
+        $this->useCompanyContext($foreignUser);
+
+        $result = app(MaterialService::class)->updateCriticality($material->id, true, $engineering);
+
+        $this->assertTrue($result->is_critical);
+
+        $rows = AuditLog::query()
+            ->where('auditable_type', Material::class)
+            ->where('auditable_id', $material->id)
+            ->where('event', 'criticality_changed')
+            ->get();
+
+        $this->assertCount(1, $rows);
+        $this->assertSame($engineering->id, (int) $rows->first()->actor_id);
+        $this->assertSame($company->id, (int) $rows->first()->company_id);
+        $this->assertSame($branch->id, (int) $rows->first()->branch_id);
+
+        // Konteks ambient lama pulih setelah runWith (finally).
+        $context = app(\App\Domains\Platform\Support\CompanyContext::class);
+        $this->assertSame($foreignCompany->id, $context->companyId());
+        $this->assertSame($foreignUser->id, $context->user()?->getAuthIdentifier());
     }
 
     public function test_platform_direksi_without_engineering_role_cannot_change_is_critical(): void
