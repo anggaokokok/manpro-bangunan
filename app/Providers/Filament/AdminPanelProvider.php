@@ -4,6 +4,8 @@ namespace App\Providers\Filament;
 
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
+use App\Domains\Master\Filament\Resources\RoleResource;
+use App\Domains\Master\Filament\Resources\UserResource;
 use App\Domains\Platform\Http\Middleware\SetCompanyContext;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -37,6 +39,8 @@ class AdminPanelProvider extends PanelProvider
             ->resources([
                 CompanyResource::class,
                 BranchResource::class,
+                UserResource::class,
+                RoleResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

@@ -4,7 +4,7 @@ namespace Tests\Feature\Platform;
 
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
-use App\Models\User;
+use App\Domains\Master\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
@@ -42,7 +42,14 @@ class CompanyBranchTest extends TestCase
         $this->assertSame(['milik-a'], ScopedStub::query()->pluck('name')->all());
 
         // Direksi: branch null → semua cabang dalam company terlihat.
-        $direksi = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        // User kini memakai HasCompanyBranch (fill-on-create dari konteks),
+        // jadi direksi branch-null dibuat di luar konteks cabang A.
+        $direksi = app(\App\Domains\Platform\Support\CompanyContext::class)->runWith(
+            null,
+            null,
+            null,
+            fn () => User::factory()->create(['company_id' => $company->id, 'branch_id' => null]),
+        );
         $this->useCompanyContext($direksi);
         $this->assertCount(2, ScopedStub::query()->get());
     }

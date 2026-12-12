@@ -2,8 +2,8 @@
 
 namespace Tests;
 
+use App\Domains\Master\Models\User;
 use App\Domains\Platform\Support\CompanyContext;
-use App\Models\User;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 
 abstract class TestCase extends BaseTestCase

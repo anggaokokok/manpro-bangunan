@@ -1,7 +1,7 @@
 <?php
 namespace Tests\Feature\Platform;
 
-use App\Models\User;
+use App\Domains\Master\Models\User;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;

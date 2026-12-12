@@ -3,7 +3,7 @@
 namespace App\Domains\Master\Policies;
 
 use App\Domains\Master\Models\Branch;
-use App\Models\User;
+use App\Domains\Master\Models\User;
 
 class BranchPolicy
 {

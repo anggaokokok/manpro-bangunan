@@ -2,7 +2,7 @@
 
 namespace App\Domains\Platform\Support;
 
-use App\Models\User;
+use App\Domains\Master\Models\User;
 use Closure;
 
 class CompanyContext
@@ -14,8 +14,7 @@ class CompanyContext
     private ?int $userId = null;
 
     /**
-     * User konteks saat ini, bila id user konteks diketahui
-     * (setelah Task 3: App\Domains\Master\Models\User).
+     * User konteks saat ini, bila id user konteks diketahui.
      */
     public function user(): ?User
     {

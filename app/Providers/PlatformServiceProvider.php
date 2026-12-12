@@ -4,8 +4,12 @@ namespace App\Providers;
 
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
+use App\Domains\Master\Models\Role;
+use App\Domains\Master\Models\User;
 use App\Domains\Master\Policies\BranchPolicy;
 use App\Domains\Master\Policies\CompanyPolicy;
+use App\Domains\Master\Policies\RolePolicy;
+use App\Domains\Master\Policies\UserPolicy;
 use App\Domains\Platform\Support\CompanyContext;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
@@ -27,5 +31,17 @@ class PlatformServiceProvider extends ServiceProvider
     {
         Gate::policy(Company::class, CompanyPolicy::class);
         Gate::policy(Branch::class, BranchPolicy::class);
+        Gate::policy(User::class, UserPolicy::class);
+        Gate::policy(Role::class, RolePolicy::class);
+
+        Gate::before(function (mixed $user, string $ability): ?bool {
+            if ($user instanceof User
+                && $user->company_id === null
+                && $user->hasRole('Direksi')) {
+                return true;
+            }
+
+            return null;
+        });
     }
 }
