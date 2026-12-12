@@ -283,6 +283,7 @@ class StockServiceTest extends TestCase
     {
         [$company, $branch, $project, $unit, $material, $rabItem, $actor] = $this->scenario();
         $this->useCompanyContext($actor);
+        $this->openPeriod($company, $branch, $project, 2026, 3);
         $service = app(StockService::class);
         $poLine = $this->purchaseOrderLine($company, $branch, $project, $material);
 
@@ -343,6 +344,59 @@ class StockServiceTest extends TestCase
         $this->assertSame('5.0000', $service->onHandQuantity((int) $project->id, (int) $otherMaterial->id, 'IDR'));
         $this->assertSame('0.0000', $service->averageCost((int) $project->id, (int) $otherMaterial->id, 'IDR'));
         $this->assertSame('0.00', $service->stockValue((int) $project->id, (int) $otherMaterial->id, 'IDR'));
+    }
+
+    public function test_record_adjustment_rejects_closed_or_undefined_period_and_zero_quantity(): void
+    {
+        [$company, $branch, $project, $unit, $material, $rabItem, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $this->openPeriod($company, $branch, $project, 2026, 3);
+        $service = app(StockService::class);
+
+        // Kuantitas nol ditolak ValidationException field quantity.
+        try {
+            $service->recordAdjustment(
+                (int) $project->id, (int) $material->id, null,
+                '0.0000', '0.0000', 'IDR', '2026-03-15',
+                'App\Domains\Procurement\Models\StockOpname', 77011, $actor,
+            );
+            $this->fail('Adjustment quantity nol harus ValidationException field quantity.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('quantity', $e->errors());
+        }
+
+        // Tanggal adjustment tanpa baris periode -> PERIOD_NOT_DEFINED
+        // (fail-closed gerbang ensureOpen C-7), tanpa movement tertulis.
+        try {
+            $service->recordAdjustment(
+                (int) $project->id, (int) $material->id, null,
+                '5.0000', '0.0000', 'IDR', '2026-05-15',
+                'App\Domains\Procurement\Models\StockOpname', 77011, $actor,
+            );
+            $this->fail('Adjustment pada bulan tanpa periode harus PERIOD_NOT_DEFINED.');
+        } catch (DomainException $e) {
+            $this->assertSame('PERIOD_NOT_DEFINED', $e->getMessage());
+        }
+
+        // Periode bulan adjustment Closed -> PERIOD_CLOSED, tanpa
+        // movement tertulis.
+        $this->openPeriod($company, $branch, $project, 2026, 4, ProjectPeriod::STATUS_CLOSED);
+        try {
+            $service->recordAdjustment(
+                (int) $project->id, (int) $material->id, null,
+                '5.0000', '0.0000', 'IDR', '2026-04-15',
+                'App\Domains\Procurement\Models\StockOpname', 77011, $actor,
+            );
+            $this->fail('Adjustment pada periode Closed harus PERIOD_CLOSED.');
+        } catch (DomainException $e) {
+            $this->assertSame('PERIOD_CLOSED', $e->getMessage());
+        }
+
+        // Seluruh penolakan tidak menulis movement maupun audit.
+        $this->assertSame(0, StockMovement::query()->count());
+        $this->assertSame(0, AuditLog::query()
+            ->where('auditable_type', StockMovement::class)
+            ->count());
     }
 
     public function test_filament_create_stock_out_persists_movement_via_service(): void

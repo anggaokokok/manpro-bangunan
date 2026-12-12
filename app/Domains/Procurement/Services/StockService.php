@@ -65,8 +65,11 @@ use Illuminate\Validation\ValidationException;
  * penerimaan lolos: tanpa pemeriksaan periode sendiri (tanggalnya
  * sudah diperiksa pemanggil pada `received_date` yang sama).
  * `recordAdjustment()` hanya dipakai `StockOpnameService::finalize`
- * (Task 8) di dalam transaksinya; pemeriksaan periode adalah
- * gerbang pemanggil pada `opname_date` (C-7). Keduanya menolak
+ * (Task 8) di dalam transaksinya; adjustment memanggil
+ * `ensureOpen` pada tanggalnya di dalam transaksi terkuncinya
+ * sebelum tulis (C-7 mengikat adjustment juga; pengecualian
+ * pemeriksaan periode hanya stock-in penerimaan Task 7).
+ * Keduanya menolak
  * movement baru untuk proyek terarsip/Closed atau material yang
  * sudah tidak ada/terarsip/di luar company proyek (fail-closed,
  * anti-arsip); adjustment yang membuat saldo pool negatif ditolak
@@ -330,11 +333,14 @@ class StockService
      * `unit_cost` argumen (pemanggil menghitung dari
      * `averageCost`). Adjustment yang membuat saldo pool negatif
      * ditolak `STOCK_INSUFFICIENT` sebelum tulis, dihitung ulang
-     * sesudah proyek terkunci. Tanpa pemeriksaan periode sendiri:
-     * gerbang `opname_date` adalah ranah finalize pemanggil (C-7).
+     * sesudah proyek terkunci. Gerbang periode (C-7): `ensureOpen`
+     * pada tanggal adjustment dipanggil di dalam transaksi
+     * terkunci sesudah `lockProject` dan sebelum cek saldo/tulis,
+     * sehingga adjustment pada periode Closed/undefined ditolak
+     * tanpa movement/audit tertulis.
      *
      * @throws AuthorizationException Bila aktor di luar scope strict proyek
-     * @throws DomainException PROJECT_CLOSED | MATERIAL_NOT_USABLE | STOCK_INSUFFICIENT
+     * @throws DomainException PROJECT_CLOSED | MATERIAL_NOT_USABLE | PERIOD_CLOSED | PERIOD_NOT_DEFINED | STOCK_INSUFFICIENT
      * @throws ModelNotFoundException Bila proyek tidak ada/terarsip
      * @throws ValidationException Bila quantity/unitCost/currency_code/movement_date/source_type tidak valid
      */
@@ -371,6 +377,15 @@ class StockService
                     $lockedProject = $this->lockProject($projectId);
                     $this->assertWithinStrictScope($actor, $lockedProject);
                     $this->assertProjectNotClosed($lockedProject);
+
+                    // Gerbang periode adjustment (C-7) di dalam
+                    // transaksi terkunci, sebelum cek saldo/tulis.
+                    $this->periodLockService->ensureOpen(
+                        (int) $lockedProject->company_id,
+                        $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        $projectId,
+                        new DateTimeImmutable((string) $date),
+                    );
 
                     $onHand = $this->onHandQuantity($projectId, $materialId, $currency);
                     $resulting = bcadd($onHand, $quantity, 4);
