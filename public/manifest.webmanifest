@@ -1,0 +1,23 @@
+{
+    "name": "ManPro Lapangan",
+    "short_name": "ManPro Lapangan",
+    "start_url": "/field/capture",
+    "scope": "/field/",
+    "display": "standalone",
+    "background_color": "#111827",
+    "theme_color": "#111827",
+    "icons": [
+        {
+            "src": "/field/icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "/field/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any"
+        }
+    ]
+}
