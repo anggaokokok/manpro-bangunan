@@ -7,6 +7,7 @@ use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Engineering\Models\ScheduleMilestone;
 use App\Domains\Engineering\Models\ScheduleTask;
 use App\Domains\Engineering\Models\ScheduleTaskDependency;
+use App\Domains\Engineering\Models\ScheduleTaskRabAllocation;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\CompanyContext;
@@ -41,6 +42,14 @@ use Illuminate\Validation\ValidationException;
  * historis yang sudah ada tidak ikut dibatalkan: updateTask
  * tetap mengizinkan rab_revision_id yang sama persis dengan
  * tersimpan walau revisinya kini terarsip.
+ *
+ * Perubahan rab_revision_id yang efektif (termasuk ke null)
+ * ditolak sebelum tulis bila task sudah punya dependensi yang
+ * ujung lainnya ber-revisi terisi berbeda dari nilai baru
+ * (SCHEDULE_DEPENDENCY_CROSS_REVISION) atau punya baris alokasi
+ * bobot (SCHEDULE_ALLOCATION_CROSS_REVISION) — fix wave final
+ * Paket C menutup loophole updateTask yang dicatat Task 7.
+ * Task bersih tetap boleh ganti revisi.
  *
  * Siklus dependensi sengaja TIDAK diperiksa di sini:
  * penolakan siklus adalah tanggung jawab CpmService (Task 8).
@@ -118,6 +127,8 @@ class ScheduleService
      *
      * @throws AuthorizationException Bila aktor di luar scope strict task
      * @throws DomainException SCHEDULE_TASK_REVISION_CROSS_PROJECT Bila revisi baru bukan milik proyek yang sama (termasuk terarsip)
+     * @throws DomainException SCHEDULE_DEPENDENCY_CROSS_REVISION Bila perubahan revisi efektif bentrok dengan revisi ujung lain dependensi yang ada
+     * @throws DomainException SCHEDULE_ALLOCATION_CROSS_REVISION Bila perubahan revisi efektif pada task yang sudah punya alokasi bobot
      * @throws ValidationException Bila field yang diubah kosong tidak valid, tanggal tidak valid Y-m-d, end < start, status tak dikenal, atau code sudah dipakai pada proyek
      */
     public function updateTask(int $taskId, array $data, User $actor): ScheduleTask
@@ -127,6 +138,13 @@ class ScheduleService
         $project = $this->findProject((int) $task->project_id);
 
         $attributes = $this->resolveTaskUpdateAttributes($task, $project, $data);
+
+        if (array_key_exists('rab_revision_id', $attributes)) {
+            $this->assertRabRevisionChangeAllowed(
+                $task,
+                $attributes['rab_revision_id'] !== null ? (int) $attributes['rab_revision_id'] : null,
+            );
+        }
 
         return $this->companyContext->runWith(
             (int) $task->company_id,
@@ -354,6 +372,82 @@ class ScheduleService
         }
 
         return $attributes;
+    }
+
+    /**
+     * Guard perubahan revisi efektif pada updateTask (fix wave
+     * final Paket C), dipanggil SEBELUM tulis apa pun: nilai yang
+     * sama dengan tersimpan selalu lolos (tautan historis); nilai
+     * baru yang berbeda (termasuk null) ditolak bila (i) ada
+     * dependensi hidup di mana task ini salah satu ujungnya dan
+     * revisi ujung lainnya terisi berbeda dari nilai baru, atau
+     * (ii) task punya baris alokasi bobot hidup. Dependensi yang
+     * dihapus sudah force-delete sehingga tidak ikut dihitung;
+     * baris alokasi terarsip (soft-deleted) juga tidak dihitung
+     * (live-set, pola ScheduleCurveService).
+     *
+     * @throws DomainException SCHEDULE_DEPENDENCY_CROSS_REVISION | SCHEDULE_ALLOCATION_CROSS_REVISION
+     */
+    private function assertRabRevisionChangeAllowed(ScheduleTask $task, ?int $newRevisionId): void
+    {
+        $currentRevisionId = $task->rab_revision_id !== null ? (int) $task->rab_revision_id : null;
+
+        if ($newRevisionId === $currentRevisionId) {
+            return;
+        }
+
+        $asSuccessor = ScheduleTaskDependency::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('successor_task_id', (int) $task->id)
+            ->get();
+
+        foreach ($asSuccessor as $dependency) {
+            if ($this->otherTaskConflictsWithRevision((int) $dependency->predecessor_task_id, $newRevisionId)) {
+                throw new DomainException('SCHEDULE_DEPENDENCY_CROSS_REVISION');
+            }
+        }
+
+        $asPredecessor = ScheduleTaskDependency::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('predecessor_task_id', (int) $task->id)
+            ->get();
+
+        foreach ($asPredecessor as $dependency) {
+            if ($this->otherTaskConflictsWithRevision((int) $dependency->successor_task_id, $newRevisionId)) {
+                throw new DomainException('SCHEDULE_DEPENDENCY_CROSS_REVISION');
+            }
+        }
+
+        $hasAllocation = ScheduleTaskRabAllocation::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('schedule_task_id', (int) $task->id)
+            ->exists();
+
+        if ($hasAllocation) {
+            throw new DomainException('SCHEDULE_ALLOCATION_CROSS_REVISION');
+        }
+    }
+
+    /**
+     * Ujung lain konflik bila revisinya terisi dan berbeda dari
+     * nilai baru (nilai baru null karenanya konflik dengan ujung
+     * ber-revisi apa pun; ujung tanpa revisi tidak pernah konflik,
+     * sejalan aturan addDependency).
+     */
+    private function otherTaskConflictsWithRevision(int $otherTaskId, ?int $newRevisionId): bool
+    {
+        // Tanpa filter deleted_at pada task ujung: dependensi
+        // hidup ke task yang kini terarsip tetap konflik fail-closed.
+        $other = ScheduleTask::query()
+            ->withoutGlobalScopes()
+            ->find($otherTaskId);
+
+        return $other !== null
+            && $other->rab_revision_id !== null
+            && (int) $other->rab_revision_id !== $newRevisionId;
     }
 
     private function findProject(int $projectId): Project

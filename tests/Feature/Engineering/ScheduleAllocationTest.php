@@ -226,6 +226,33 @@ class ScheduleAllocationTest extends TestCase
         $this->assertSame(1, ScheduleTaskRabAllocation::query()->count());
     }
 
+    public function test_update_task_revision_change_after_allocation_created_is_rejected(): void
+    {
+        [$actor, $item, $task] = $this->allocationFixture();
+        $curve = app(ScheduleCurveService::class);
+        $curve->addAllocation($task->id, $item->id, '10.0000', $actor);
+        $revisionB = app(RabRevisionService::class)->createDraft((int) $task->project_id, 'Revisi B', $actor);
+        $schedule = app(ScheduleService::class);
+
+        try {
+            $schedule->updateTask($task->id, ['rab_revision_id' => $revisionB->id], $actor);
+            $this->fail('Ganti revisi sesudah alokasi dibuat harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('SCHEDULE_ALLOCATION_CROSS_REVISION', $e->getMessage());
+        }
+        $this->assertSame((int) $item->rab_revision_id, (int) $task->fresh()->rab_revision_id);
+
+        // Ke null pun perubahan efektif dan sama-sama ditolak.
+        try {
+            $schedule->updateTask($task->id, ['rab_revision_id' => null], $actor);
+            $this->fail('Ganti revisi ke null sesudah alokasi dibuat harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('SCHEDULE_ALLOCATION_CROSS_REVISION', $e->getMessage());
+        }
+        $this->assertSame((int) $item->rab_revision_id, (int) $task->fresh()->rab_revision_id);
+        $this->assertSame('10.0000', $curve->allocatedWeightForItem($item->id));
+    }
+
     public function test_filament_create_allocation_submit_persists_row_via_service(): void
     {
         $this->seed(RolesPermissionsSeeder::class);

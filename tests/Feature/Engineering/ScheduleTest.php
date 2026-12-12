@@ -235,6 +235,74 @@ class ScheduleTest extends TestCase
         $this->assertSame(0, ScheduleTaskDependency::query()->count());
     }
 
+    public function test_update_task_revision_change_after_dependency_created_is_rejected_and_stored_value_unchanged(): void
+    {
+        $company = Company::factory()->create();
+        $project = Project::factory()->create(['company_id' => $company->id]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $service = app(ScheduleService::class);
+        $revisionA = RabRevision::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id,
+        ]);
+        $revisionB = RabRevision::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id,
+        ]);
+        $taskA = $service->createTask($project->id, [
+            'code' => 'A', 'name' => 'A', 'rab_revision_id' => $revisionA->id,
+            'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-05',
+        ], $actor);
+        $taskB = $service->createTask($project->id, [
+            'code' => 'B', 'name' => 'B', 'rab_revision_id' => $revisionA->id,
+            'planned_start_date' => '2026-01-06', 'planned_end_date' => '2026-01-10',
+        ], $actor);
+        $service->addDependency($taskB->id, $taskA->id, 'FS', 0, $actor);
+
+        // Task sebagai predecessor: ganti ke revisi B bentrok dengan
+        // revisi ujung lain (task B pada revisi A).
+        try {
+            $service->updateTask($taskA->id, ['rab_revision_id' => $revisionB->id], $actor);
+            $this->fail('Ganti revisi sesudah dependensi dibuat harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('SCHEDULE_DEPENDENCY_CROSS_REVISION', $e->getMessage());
+        }
+        $this->assertSame($revisionA->id, (int) $taskA->fresh()->rab_revision_id);
+
+        // Task sebagai successor: perubahan ke null juga bentrok
+        // (ujung lain ber-revisi terisi berbeda dari null).
+        try {
+            $service->updateTask($taskB->id, ['rab_revision_id' => null], $actor);
+            $this->fail('Ganti revisi ke null sesudah dependensi dibuat harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('SCHEDULE_DEPENDENCY_CROSS_REVISION', $e->getMessage());
+        }
+        $this->assertSame($revisionA->id, (int) $taskB->fresh()->rab_revision_id);
+    }
+
+    public function test_update_task_revision_change_on_clean_task_succeeds(): void
+    {
+        $company = Company::factory()->create();
+        $project = Project::factory()->create(['company_id' => $company->id]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $service = app(ScheduleService::class);
+        $revisionA = RabRevision::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id,
+        ]);
+        $revisionB = RabRevision::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id,
+        ]);
+        $task = $service->createTask($project->id, [
+            'code' => 'A', 'name' => 'A', 'rab_revision_id' => $revisionA->id,
+            'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-05',
+        ], $actor);
+
+        // Tanpa dependensi konflik dan tanpa alokasi: ganti revisi lolos.
+        $updated = $service->updateTask($task->id, ['rab_revision_id' => $revisionB->id], $actor);
+        $this->assertSame($revisionB->id, (int) $updated->fresh()->rab_revision_id);
+
+        $cleared = $service->updateTask($task->id, ['rab_revision_id' => null], $actor);
+        $this->assertNull($cleared->fresh()->rab_revision_id);
+    }
+
     public function test_dependency_type_and_lag_validation_allows_negative_lag(): void
     {
         $company = Company::factory()->create();
