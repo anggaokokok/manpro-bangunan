@@ -195,6 +195,25 @@ class ContractAmendmentVoTest extends TestCase
         $this->assertSame(2, $copy->items()->count());
     }
 
+    public function test_create_from_variation_on_closed_project_is_rejected_without_burning_number(): void
+    {
+        [$contract, $source, $itemA, $itemB, $actor, $pm, $direksi] = $this->approvedSourceWithCurve();
+        $numbersBefore = IssuedDocumentNumber::query()->count();
+        Project::query()->whereKey($contract->project_id)->update(['status' => Project::STATUS_CLOSED]);
+
+        try {
+            app(ContractAmendmentService::class)->createFromVariation($contract->id, $source->id, [
+                'title' => 'VO di proyek tutup', 'reason' => 'Tidak sah.',
+            ], $actor);
+            $this->fail('Create VO pada proyek Closed harus ditolak.');
+        } catch (DomainException $e) {
+            $this->assertSame('PROJECT_CLOSED', $e->getMessage());
+        }
+
+        $this->assertSame($numbersBefore, IssuedDocumentNumber::query()->count());
+        $this->assertSame(0, ContractAmendment::query()->count());
+    }
+
     public function test_draft_amendment_has_no_delete_surface_and_copy_revision_survives(): void
     {
         [$contract, $source, $itemA, $itemB, $actor, $pm, $direksi] = $this->approvedSourceWithCurve();

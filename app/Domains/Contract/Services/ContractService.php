@@ -8,6 +8,7 @@ use App\Domains\Contract\Models\Project;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Numbering\Services\DocumentNumberService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DateTimeInterface;
 use DomainException;
@@ -26,6 +27,12 @@ use Illuminate\Validation\ValidationException;
  * tidak dapat diisi/diubah dari form/data. Kontrak tidak memiliki
  * approval chain sendiri; VO memakai chain rab_revision (Task 12).
  *
+ * Proyek Closed read-only (fix wave final Paket D): create dan
+ * addGuarantee memanggil AssertsProjectNotClosed terhadap proyek
+ * pemilik kontrak sebelum tulis — pada create sebelum nomor
+ * dialokasikan. Method lain service ini di luar daftar Paket D
+ * tidak diubah.
+ *
  * Urutan create mengikuti ruling P-12: seluruh validasi field wajib
  * dan validasi domain selesai SEBELUM nomor dialokasikan lewat
  * DocumentNumberService, dan alokasi itu berjalan sebelum
@@ -37,7 +44,7 @@ use Illuminate\Validation\ValidationException;
  */
 class ContractService
 {
-    use ChecksCompanyBranch;
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     public function __construct(
         private readonly CompanyContext $companyContext,
@@ -57,6 +64,7 @@ class ContractService
     public function create(array $data, User $actor): Contract
     {
         $project = $this->resolveProjectForCreate($data, $actor);
+        $this->assertProjectNotClosed($project);
         $this->assertProjectHasNoContract($project);
 
         $currencyCode = $this->resolveCurrency($data['currency_code'] ?? null, (string) $project->currency_code);
@@ -204,6 +212,7 @@ class ContractService
     {
         $contract = $this->findContract($contractId);
         $this->assertWithinStrictScope($actor, $contract);
+        $this->assertProjectNotClosed($this->findProject((int) $contract->project_id));
 
         $attributes = [
             ...$this->normalizeGuarantee($data, '', (string) $contract->currency_code),
@@ -283,6 +292,16 @@ class ContractService
         if ($exists) {
             throw new DomainException('PROJECT_ALREADY_HAS_CONTRACT');
         }
+    }
+
+    private function findProject(int $projectId): Project
+    {
+        // Lookup tanpa global scope konteks ambient: hanya
+        // dibaca statusnya oleh AssertsProjectNotClosed.
+        return Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($projectId);
     }
 
     private function findContract(int $contractId): Contract

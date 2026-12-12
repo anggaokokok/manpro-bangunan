@@ -420,6 +420,60 @@ class RabRevisionTest extends TestCase
         $this->assertSame('40.0000', bcadd($b->fresh()->weight_percent, '0', 4));
     }
 
+    public function test_closed_project_rejects_rab_revision_mutations_and_nothing_changes(): void
+    {
+        $company = Company::factory()->create();
+        $unit = Unit::factory()->create(['company_id' => $company->id]);
+        $category = WorkItemCategory::factory()->create(['company_id' => $company->id]);
+        $workItem = WorkItem::factory()->create([
+            'company_id' => $company->id, 'unit_id' => $unit->id, 'category_id' => $category->id,
+            'currency_code' => 'IDR',
+        ]);
+        $project = Project::factory()->create(['company_id' => $company->id, 'currency_code' => 'IDR']);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $service = app(RabRevisionService::class);
+        $revision = $service->createDraft($project->id, 'RAB sebelum tutup', $actor);
+        $item = $service->addItem($revision->id, [
+            'code' => 'A', 'name' => 'Item A', 'unit_id' => $unit->id,
+            'volume' => '6.0000', 'unit_price' => '100000.00', 'currency_code' => 'IDR',
+        ], $actor);
+        $approvedSource = $service->createDraft($project->id, 'RAB sumber salinan', $actor);
+        $approvedSource->update(['status' => RabRevision::STATUS_APPROVED]);
+
+        $project->update(['status' => Project::STATUS_CLOSED]);
+
+        $mutations = [
+            'createDraft' => fn (): mixed => $service->createDraft($project->id, 'RAB baru di proyek tutup', $actor),
+            'copyDraftFrom' => fn (): mixed => $service->copyDraftFrom($approvedSource->id, $actor),
+            'addItem' => fn (): mixed => $service->addItem($revision->id, [
+                'code' => 'B', 'name' => 'Item B', 'unit_id' => $unit->id,
+                'volume' => '1.0000', 'unit_price' => '10.00', 'currency_code' => 'IDR',
+            ], $actor),
+            'addItemFromWorkItem' => fn (): mixed => $service->addItemFromWorkItem($revision->id, $workItem->id, [
+                'code' => 'T', 'volume' => '1.0000',
+            ], $actor),
+            'updateItem' => fn (): mixed => $service->updateItem($item->id, ['volume' => '9.0000'], $actor),
+            'removeItem' => fn (): mixed => $service->removeItem($item->id, $actor),
+            'recalculateWeights' => fn (): mixed => $service->recalculateWeights($revision->id, $actor),
+            'submitForApproval' => fn (): mixed => $service->submitForApproval($revision->id, $actor),
+        ];
+
+        foreach ($mutations as $label => $mutation) {
+            try {
+                $mutation();
+                $this->fail("Mutasi {$label} pada proyek Closed harus ditolak.");
+            } catch (DomainException $e) {
+                $this->assertSame('PROJECT_CLOSED', $e->getMessage(), $label);
+            }
+        }
+
+        $this->assertSame(2, RabRevision::query()->count());
+        $this->assertSame(1, RabItem::query()->where('rab_revision_id', $revision->id)->count());
+        $this->assertSame('6.0000', bcadd($item->fresh()->volume, '0', 4));
+        $this->assertSame('100.0000', bcadd($item->fresh()->weight_percent, '0', 4));
+        $this->assertSame(RabRevision::STATUS_DRAFT, $revision->fresh()->status);
+    }
+
     public function test_filament_create_rab_revision_submit_persists_draft_number_one(): void
     {
         $this->seed(RolesPermissionsSeeder::class);

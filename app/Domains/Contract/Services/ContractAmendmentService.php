@@ -12,6 +12,7 @@ use App\Domains\Platform\Approvals\Models\ApprovalRequest;
 use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Numbering\Services\DocumentNumberService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DateTimeImmutable;
 use DateTimeInterface;
@@ -51,7 +52,7 @@ use Illuminate\Validation\ValidationException;
  */
 class ContractAmendmentService
 {
-    use ChecksCompanyBranch;
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     public function __construct(
         private readonly CompanyContext $companyContext,
@@ -102,11 +103,15 @@ class ContractAmendmentService
         $branchId = $contract->branch_id !== null ? (int) $contract->branch_id : null;
         $actorId = (int) $actor->getAuthIdentifier();
 
-        $projectCode = (string) Project::query()
+        // Proyek Closed read-only (Paket D): ditolak sebelum
+        // nomor amendment dialokasikan; salinan revisi lewat
+        // copyDraftFrom juga digerbang yang sama di RabRevisionService.
+        $project = Project::query()
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
-            ->findOrFail((int) $contract->project_id)
-            ->getAttribute('code');
+            ->findOrFail((int) $contract->project_id);
+        $this->assertProjectNotClosed($project);
+        $projectCode = (string) $project->getAttribute('code');
 
         // Nomor dialokasikan SEBELUM transaksi pembuatan dibuka (P-12).
         $number = $this->companyContext->runWith(

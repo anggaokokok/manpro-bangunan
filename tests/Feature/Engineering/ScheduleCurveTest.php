@@ -285,6 +285,24 @@ class ScheduleCurveTest extends TestCase
         $this->assertSame($originalPoints, $untouched);
     }
 
+    public function test_curve_generation_on_closed_project_is_rejected_and_no_points_written(): void
+    {
+        [$project, $revision, $itemA, $itemB, $task1, $task2, $actor] = $this->approvedRabWithTwoTasks();
+        $curve = app(ScheduleCurveService::class);
+        $curve->addAllocation($task1->id, $itemA->id, '60.0000', $actor);
+        $curve->addAllocation($task2->id, $itemB->id, '40.0000', $actor);
+        $project->update(['status' => Project::STATUS_CLOSED]);
+
+        try {
+            $curve->generateForRevision($revision->id, $actor);
+            $this->fail('Generate kurva-S pada proyek Closed harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PROJECT_CLOSED', $e->getMessage());
+        }
+
+        $this->assertSame(0, ScheduleCurvePoint::query()->where('rab_revision_id', $revision->id)->count());
+    }
+
     public function test_list_schedule_curve_points_shows_generated_dates_and_cumulative(): void
     {
         [$project, $revision, $itemA, $itemB, $task1, $task2, $actor] = $this->approvedRabWithTwoTasks();

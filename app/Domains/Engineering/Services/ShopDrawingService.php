@@ -11,6 +11,7 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Models\ApprovalRequest;
 use App\Domains\Platform\Approvals\Services\ApprovalService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -80,7 +81,7 @@ use Illuminate\Http\UploadedFile;
  */
 class ShopDrawingService
 {
-    use ChecksCompanyBranch;
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     public function __construct(
         private readonly DocumentAttachmentService $attachmentService,
@@ -124,6 +125,10 @@ class ShopDrawingService
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
             ->findOrFail($item->project_id);
+
+        // Proyek Closed read-only (Paket D): ditolak sebelum
+        // pemeriksaan pending maupun sebelum file disimpan.
+        $this->assertProjectNotClosed($project);
 
         if ($this->hasPendingShopDrawingApproval((int) $item->id)) {
             throw new DomainException('SHOP_DRAWING_ALREADY_PENDING');

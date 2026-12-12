@@ -253,6 +253,32 @@ class ScheduleAllocationTest extends TestCase
         $this->assertSame('10.0000', $curve->allocatedWeightForItem($item->id));
     }
 
+    public function test_closed_project_rejects_allocation_mutations_and_nothing_changes(): void
+    {
+        [$actor, $item, $task, $task2] = $this->allocationFixture(secondTask: true);
+        $curve = app(ScheduleCurveService::class);
+        $allocation = $curve->addAllocation($task->id, $item->id, '10.0000', $actor);
+        Project::query()->whereKey($task->project_id)->update(['status' => Project::STATUS_CLOSED]);
+
+        $mutations = [
+            'addAllocation' => fn (): mixed => $curve->addAllocation($task2->id, $item->id, '10.0000', $actor),
+            'updateAllocation' => fn (): mixed => $curve->updateAllocation($allocation->id, '20.0000', $actor),
+            'removeAllocation' => fn () => $curve->removeAllocation($allocation->id, $actor),
+        ];
+
+        foreach ($mutations as $label => $mutation) {
+            try {
+                $mutation();
+                $this->fail("Mutasi {$label} pada proyek Closed harus ditolak.");
+            } catch (\DomainException $e) {
+                $this->assertSame('PROJECT_CLOSED', $e->getMessage(), $label);
+            }
+        }
+
+        $this->assertSame(1, ScheduleTaskRabAllocation::query()->count());
+        $this->assertSame('10.0000', bcadd((string) $allocation->fresh()->allocated_weight_percent, '0', 4));
+    }
+
     public function test_filament_create_allocation_submit_persists_row_via_service(): void
     {
         $this->seed(RolesPermissionsSeeder::class);

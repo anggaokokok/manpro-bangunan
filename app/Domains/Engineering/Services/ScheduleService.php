@@ -10,6 +10,7 @@ use App\Domains\Engineering\Models\ScheduleTaskDependency;
 use App\Domains\Engineering\Models\ScheduleTaskRabAllocation;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DateTimeImmutable;
 use DateTimeInterface;
@@ -51,6 +52,13 @@ use Illuminate\Validation\ValidationException;
  * Paket C menutup loophole updateTask yang dicatat Task 7.
  * Task bersih tetap boleh ganti revisi.
  *
+ * Proyek Closed read-only (fix wave final Paket D): semua titik
+ * masuk mutasi service ini (createTask, updateTask,
+ * createMilestone — service ini tidak punya updateMilestone,
+ * addDependency, removeDependency) memanggil
+ * AssertsProjectNotClosed terhadap proyek pemiliknya sebelum
+ * tulis. Baca tidak berubah.
+ *
  * Siklus dependensi sengaja TIDAK diperiksa di sini:
  * penolakan siklus adalah tanggung jawab CpmService (Task 8).
  * Mutasi dijalankan dalam runWith(scope proyek, aktor) agar
@@ -58,7 +66,7 @@ use Illuminate\Validation\ValidationException;
  */
 class ScheduleService
 {
-    use ChecksCompanyBranch;
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     public function __construct(
         private readonly CompanyContext $companyContext,
@@ -82,6 +90,7 @@ class ScheduleService
     {
         $project = $this->findProject($projectId);
         $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
 
         $start = $this->parseDate($data['planned_start_date'] ?? null, 'planned_start_date');
         $end = $this->parseDate($data['planned_end_date'] ?? null, 'planned_end_date');
@@ -136,6 +145,7 @@ class ScheduleService
         $task = $this->findTask($taskId);
         $this->assertWithinStrictScope($actor, $task);
         $project = $this->findProject((int) $task->project_id);
+        $this->assertProjectNotClosed($project);
 
         $attributes = $this->resolveTaskUpdateAttributes($task, $project, $data);
 
@@ -181,6 +191,7 @@ class ScheduleService
     {
         $project = $this->findProject($projectId);
         $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
 
         $taskId = null;
 
@@ -250,6 +261,7 @@ class ScheduleService
         }
 
         $this->assertWithinStrictScope($actor, $predecessor);
+        $this->assertProjectNotClosed($this->findProject((int) $successor->project_id));
 
         if (! in_array($type, ScheduleTaskDependency::TYPES, true)) {
             throw ValidationException::withMessages([
@@ -304,6 +316,7 @@ class ScheduleService
     {
         $dependency = $this->findDependency($dependencyId);
         $this->assertWithinStrictScope($actor, $dependency);
+        $this->assertProjectNotClosed($this->findProject((int) $dependency->project_id));
 
         $this->companyContext->runWith(
             (int) $dependency->company_id,

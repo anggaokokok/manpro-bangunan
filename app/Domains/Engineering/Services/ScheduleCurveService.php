@@ -2,6 +2,7 @@
 
 namespace App\Domains\Engineering\Services;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Engineering\Models\ScheduleCurvePoint;
@@ -10,6 +11,7 @@ use App\Domains\Engineering\Models\ScheduleTaskRabAllocation;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DateTimeImmutable;
 use DomainException;
@@ -67,10 +69,15 @@ use Illuminate\Validation\ValidationException;
  *   curve_generated pada RabRevision — bukan satu audit per
  *   titik. curveForRevision adalah baca read-only murni tanpa
  *   aktor (pengecualian C-06, pola CpmService::calculate).
+ * - Proyek Closed read-only (fix wave final Paket D): titik masuk
+ *   mutasi addAllocation/updateAllocation/removeAllocation/
+ *   generateForRevision memanggil AssertsProjectNotClosed
+ *   terhadap proyek pemiliknya sebelum tulis; baca
+ *   allocatedWeightForItem/curveForRevision tidak berubah.
  */
 class ScheduleCurveService
 {
-    use ChecksCompanyBranch;
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     public function __construct(
         private readonly CompanyContext $companyContext,
@@ -95,6 +102,7 @@ class ScheduleCurveService
         $this->assertSameRevisionAndProject($task, $item);
         $this->assertWithinStrictScope($actor, $item);
         $this->assertTaskPlanned($task);
+        $this->assertProjectNotClosed($this->findProject((int) $task->project_id));
 
         $weight = $this->requirePositiveWeight($allocatedWeightPercent);
         $attributes = [
@@ -146,6 +154,7 @@ class ScheduleCurveService
         $item = $this->findHistoricalItem((int) $allocation->rab_item_id);
         $this->assertSameRevisionAndProject($task, $item);
         $this->assertTaskPlanned($task);
+        $this->assertProjectNotClosed($this->findProject((int) $allocation->project_id));
 
         $weight = $this->requirePositiveWeight($allocatedWeightPercent);
         $excludeId = (int) $allocation->id;
@@ -177,6 +186,7 @@ class ScheduleCurveService
     {
         $allocation = $this->findAllocation($allocationId);
         $this->assertWithinStrictScope($actor, $allocation);
+        $this->assertProjectNotClosed($this->findProject((int) $allocation->project_id));
 
         $this->companyContext->runWith(
             (int) $allocation->company_id,
@@ -243,6 +253,7 @@ class ScheduleCurveService
         $revision = $this->findRevision($rabRevisionId);
         $this->assertWithinStrictScope($actor, $revision);
         $this->assertApproved($revision);
+        $this->assertProjectNotClosed($this->findProject((int) $revision->project_id));
 
         return $this->companyContext->runWith(
             (int) $revision->company_id,
@@ -593,6 +604,16 @@ class ScheduleCurveService
         }
 
         return $normalized;
+    }
+
+    private function findProject(int $projectId): Project
+    {
+        // Lookup tanpa global scope konteks ambient: hanya
+        // dibaca statusnya oleh AssertsProjectNotClosed.
+        return Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($projectId);
     }
 
     private function findRevision(int $revisionId): RabRevision

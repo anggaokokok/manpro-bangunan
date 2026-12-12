@@ -8,6 +8,7 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Currency\Models\Currency;
 use App\Domains\Platform\Currency\Services\CurrencyService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DateTimeInterface;
 use DomainException;
@@ -45,7 +46,7 @@ use Illuminate\Validation\ValidationException;
  */
 class ProjectService
 {
-    use ChecksCompanyBranch;
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     /**
      * @var list<string>
@@ -134,9 +135,7 @@ class ProjectService
 
         $this->assertWithinStrictScope($actor, $project);
 
-        if ($project->status === Project::STATUS_CLOSED) {
-            throw new DomainException('PROJECT_CLOSED');
-        }
+        $this->assertProjectNotClosed($project);
 
         $attributes = $this->normalizeAttributes($data);
 

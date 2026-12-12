@@ -133,6 +133,29 @@ class ShopDrawingTest extends TestCase
         $this->assertSame($filesBefore, Storage::disk('s3')->allFiles());
     }
 
+    public function test_submit_shop_drawing_on_closed_project_is_rejected_before_storing(): void
+    {
+        Storage::fake('s3');
+        [$item, $actor] = $this->flaggedItemOnApprovedRevision();
+        Project::query()->whereKey($item->project_id)->update(['status' => Project::STATUS_CLOSED]);
+
+        try {
+            app(ShopDrawingService::class)->submitForApproval(
+                $item->id,
+                UploadedFile::fake()->create('gambar.pdf', 120, 'application/pdf'),
+                $actor,
+            );
+            $this->fail('Submit shop drawing pada proyek Closed harus ditolak.');
+        } catch (DomainException $e) {
+            $this->assertSame('PROJECT_CLOSED', $e->getMessage());
+        }
+
+        $this->assertSame(0, DocumentAttachment::query()
+            ->where('attachable_type', RabItem::class)
+            ->where('attachable_id', $item->id)->count());
+        $this->assertSame([], Storage::disk('s3')->allFiles());
+    }
+
     public function test_cross_company_actor_cannot_submit_shop_drawing_before_storing(): void
     {
         Storage::fake('s3');

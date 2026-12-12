@@ -152,6 +152,48 @@ class ContractTest extends TestCase
         $this->assertSame(1, ContractGuarantee::query()->count());
     }
 
+    public function test_closed_project_rejects_contract_create_and_add_guarantee_without_burning_number(): void
+    {
+        $company = Company::factory()->create();
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $service = app(ContractService::class);
+
+        // Create pada proyek Closed: ditolak sebelum alokasi nomor.
+        $closedProject = Project::factory()->create([
+            'company_id' => $company->id, 'status' => Project::STATUS_CLOSED,
+        ]);
+
+        try {
+            $service->create([
+                'project_id' => $closedProject->id, 'value' => '100.00', 'retention_percent' => '0.00',
+            ], $actor);
+            $this->fail('Create kontrak pada proyek Closed harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PROJECT_CLOSED', $e->getMessage());
+        }
+
+        $this->assertSame(0, IssuedDocumentNumber::query()->count());
+        $this->assertSame(0, Contract::query()->count());
+
+        // AddGuarantee sesudah proyek pemilik kontrak ditutup.
+        $project = Project::factory()->create(['company_id' => $company->id]);
+        $contract = $service->create([
+            'project_id' => $project->id, 'value' => '100.00', 'retention_percent' => '0.00',
+        ], $actor);
+        $project->update(['status' => Project::STATUS_CLOSED]);
+
+        try {
+            $service->addGuarantee($contract->id, [
+                'amount' => '10.00', 'issuer' => 'Bank Contoh', 'issued_date' => '2026-01-01', 'expires_on' => '2027-01-01',
+            ], $actor);
+            $this->fail('AddGuarantee pada proyek Closed harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PROJECT_CLOSED', $e->getMessage());
+        }
+
+        $this->assertSame(0, ContractGuarantee::query()->count());
+    }
+
     public function test_activate_from_wrong_status_is_rejected_and_status_unchanged(): void
     {
         $company = Company::factory()->create();

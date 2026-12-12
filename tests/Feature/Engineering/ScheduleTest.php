@@ -303,6 +303,42 @@ class ScheduleTest extends TestCase
         $this->assertNull($cleared->fresh()->rab_revision_id);
     }
 
+    public function test_closed_project_rejects_schedule_mutations_and_nothing_changes(): void
+    {
+        $company = Company::factory()->create();
+        $project = Project::factory()->create(['company_id' => $company->id]);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $service = app(ScheduleService::class);
+        $taskA = $service->createTask($project->id, ['code' => 'A', 'name' => 'A', 'planned_start_date' => '2026-01-01', 'planned_end_date' => '2026-01-05'], $actor);
+        $taskB = $service->createTask($project->id, ['code' => 'B', 'name' => 'B', 'planned_start_date' => '2026-01-06', 'planned_end_date' => '2026-01-10'], $actor);
+        $taskC = $service->createTask($project->id, ['code' => 'C', 'name' => 'C', 'planned_start_date' => '2026-01-11', 'planned_end_date' => '2026-01-15'], $actor);
+        $dependency = $service->addDependency($taskB->id, $taskA->id, 'FS', 0, $actor);
+
+        $project->update(['status' => Project::STATUS_CLOSED]);
+
+        $mutations = [
+            'createTask' => fn (): mixed => $service->createTask($project->id, ['code' => 'D', 'name' => 'D', 'planned_start_date' => '2026-01-16', 'planned_end_date' => '2026-01-20'], $actor),
+            'updateTask' => fn (): mixed => $service->updateTask($taskA->id, ['name' => 'A berubah'], $actor),
+            'createMilestone' => fn (): mixed => $service->createMilestone($project->id, ['code' => 'PHO', 'name' => 'PHO', 'planned_date' => '2026-01-20'], $actor),
+            'addDependency' => fn (): mixed => $service->addDependency($taskC->id, $taskB->id, 'FS', 0, $actor),
+            'removeDependency' => fn () => $service->removeDependency($dependency->id, $actor),
+        ];
+
+        foreach ($mutations as $label => $mutation) {
+            try {
+                $mutation();
+                $this->fail("Mutasi {$label} pada proyek Closed harus ditolak.");
+            } catch (\DomainException $e) {
+                $this->assertSame('PROJECT_CLOSED', $e->getMessage(), $label);
+            }
+        }
+
+        $this->assertSame(3, ScheduleTask::query()->count());
+        $this->assertSame('A', $taskA->fresh()->name);
+        $this->assertSame(0, ScheduleMilestone::query()->count());
+        $this->assertSame(1, ScheduleTaskDependency::query()->count());
+    }
+
     public function test_dependency_type_and_lag_validation_allows_negative_lag(): void
     {
         $company = Company::factory()->create();

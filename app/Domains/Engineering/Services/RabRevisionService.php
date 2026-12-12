@@ -13,6 +13,7 @@ use App\Domains\Platform\Approvals\Models\ApprovalRequest;
 use App\Domains\Platform\Approvals\Services\ApprovalService;
 use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -45,6 +46,14 @@ use Illuminate\Validation\ValidationException;
  * persis dengan tersimpan (tautan historis), hanya nilai baru yang
  * wajib template/unit aktif se-scope.
  *
+ * Proyek Closed read-only (fix wave final Paket D): semua titik
+ * masuk mutasi publik service ini (createDraft, copyDraftFrom,
+ * addItem/addItemFromWorkItem, updateItem, removeItem,
+ * recalculateWeights publik, submitForApproval) memanggil
+ * AssertsProjectNotClosed dan menolak PROJECT_CLOSED sebelum
+ * tulis. Recalculate privat internal tidak digerbang ulang
+ * (pemanggil internal sudah melewati guard titik masuknya).
+ *
  * Mutasi dijalankan dalam runWith(scope revisi, aktor) agar
  * observer audit generik menulis actor_id/scope yang benar.
  * Transisi approval (Task 6) menulis tepat satu baris audit manual
@@ -53,7 +62,7 @@ use Illuminate\Validation\ValidationException;
  */
 class RabRevisionService
 {
-    use ChecksCompanyBranch;
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     public function __construct(
         private readonly CompanyContext $companyContext,
@@ -78,6 +87,7 @@ class RabRevisionService
 
         $project = $this->findProject($projectId);
         $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
         $contractId = $contractId !== null
             ? $this->resolveContractIdForProject($project, $contractId)
             : null;
@@ -140,6 +150,7 @@ class RabRevisionService
         $this->assertWithinStrictScope($actor, $revision);
         $this->assertDraft($revision);
         $project = $this->findProject((int) $revision->project_id);
+        $this->assertProjectNotClosed($project);
 
         if (! array_key_exists('unit_id', $data) || $data['unit_id'] === null || $data['unit_id'] === '') {
             throw ValidationException::withMessages([
@@ -193,6 +204,7 @@ class RabRevisionService
         $this->assertWithinStrictScope($actor, $revision);
         $this->assertDraft($revision);
         $project = $this->findProject((int) $revision->project_id);
+        $this->assertProjectNotClosed($project);
 
         $workItem = $this->findUsableWorkItem($workItemId, $revision);
         $this->assertWorkItemCurrency($workItem, $project);
@@ -256,6 +268,7 @@ class RabRevisionService
         $this->assertWithinStrictScope($actor, $revision);
         $this->assertDraft($revision);
         $project = $this->findProject((int) $revision->project_id);
+        $this->assertProjectNotClosed($project);
 
         $attributes = $this->resolveUpdateAttributes($item, $revision, $project, $data);
 
@@ -301,6 +314,7 @@ class RabRevisionService
         $revision = $this->findRevision((int) $item->rab_revision_id);
         $this->assertWithinStrictScope($actor, $revision);
         $this->assertDraft($revision);
+        $this->assertProjectNotClosed($this->findProject((int) $revision->project_id));
 
         $companyId = (int) $revision->company_id;
         $branchId = $revision->branch_id !== null ? (int) $revision->branch_id : null;
@@ -340,6 +354,7 @@ class RabRevisionService
         $revision = $this->findRevision($revisionId);
         $this->assertWithinStrictScope($actor, $revision);
         $this->assertDraft($revision);
+        $this->assertProjectNotClosed($this->findProject((int) $revision->project_id));
 
         $actorId = (int) $actor->getAuthIdentifier();
 
@@ -371,6 +386,7 @@ class RabRevisionService
     {
         $source = $this->findRevision($sourceRevisionId);
         $this->assertWithinStrictScope($actor, $source);
+        $this->assertProjectNotClosed($this->findProject((int) $source->project_id));
 
         if ($source->status !== RabRevision::STATUS_APPROVED) {
             throw new DomainException('RAB_REVISION_NOT_APPROVED');
@@ -461,6 +477,7 @@ class RabRevisionService
     {
         $revision = $this->findRevision($revisionId);
         $this->assertWithinStrictScope($actor, $revision);
+        $this->assertProjectNotClosed($this->findProject((int) $revision->project_id));
 
         if (in_array($revision->status, [RabRevision::STATUS_APPROVED, RabRevision::STATUS_SUPERSEDED], true)) {
             throw new DomainException('RAB_REVISION_NOT_SUBMITTABLE');
