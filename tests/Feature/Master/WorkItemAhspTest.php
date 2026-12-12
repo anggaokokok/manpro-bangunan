@@ -43,6 +43,29 @@ class WorkItemAhspTest extends TestCase
         $this->assertSame('100000.00', $workItem->fresh()->ahspUnitPrice());
     }
 
+    public function test_ahsp_unit_price_normalizes_only_at_end_with_half_up(): void
+    {
+        // Test diskriminan Paket A (normalisasi final): per baris lama
+        // truncate scale-2 menghasilkan 33.33 x 3 = 99.99; eksak tiap
+        // baris 0.3333 x 100.01 = 33.333333, total 99.999999 dibulatkan
+        // half-up sekali di akhir menjadi 100.00.
+        $company = Company::factory()->create();
+        $unit = Unit::factory()->create(['company_id' => $company->id]);
+        $category = WorkItemCategory::factory()->create(['company_id' => $company->id]);
+        $workItem = WorkItem::factory()->create([
+            'company_id' => $company->id, 'unit_id' => $unit->id, 'category_id' => $category->id, 'name' => 'Pekerjaan diskriminan',
+        ]);
+
+        foreach (['Semen', 'Pasir', 'Batu'] as $name) {
+            AhspLine::factory()->create([
+                'work_item_id' => $workItem->id, 'name' => $name,
+                'coefficient' => '0.3333', 'unit_id' => $unit->id, 'unit_price' => '100.01',
+            ]);
+        }
+
+        $this->assertSame('100.00', $workItem->fresh()->ahspUnitPrice());
+    }
+
     public function test_work_item_without_lines_has_zero_ahsp_price(): void
     {
         $company = Company::factory()->create();

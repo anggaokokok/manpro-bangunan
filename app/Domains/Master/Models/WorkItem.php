@@ -62,8 +62,13 @@ class WorkItem extends Model
 
     /**
      * Harga satuan AHSP template ini: jumlah coefficient x unit_price
-     * seluruh baris AHSP miliknya, dihitung bcmath scale 2 tanpa float
-     * dan dinormalisasi 2 dp. Tanpa baris AHSP menghasilkan '0.00'.
+     * seluruh baris AHSP miliknya, dihitung bcmath tanpa float.
+     *
+     * Semantik NORMALISASI FINAL (ruling Task 11/fix wave): tiap baris
+     * dihitung eksak pada skala 6 (koefisien <=4dp x harga 2dp eksak
+     * <=6dp, tanpa truncate per-baris), total diakumulasi pada skala 6,
+     * lalu dinormalisasi SEKALI di akhir dengan pembulatan half-up ke
+     * 2dp. Tanpa baris AHSP menghasilkan '0.00'.
      *
      * unit_price setiap baris didenominasi currency_code milik WorkItem
      * ini (default IDR); penjumlahan hanya menjumlah baris se-template,
@@ -71,13 +76,29 @@ class WorkItem extends Model
      */
     public function ahspUnitPrice(): string
     {
-        $total = '0.00';
+        $total = '0.000000';
 
         foreach ($this->ahspLines()->get() as $line) {
-            $total = bcadd($total, bcmul((string) $line->coefficient, (string) $line->unit_price, 2), 2);
+            $total = bcadd($total, bcmul((string) $line->coefficient, (string) $line->unit_price, 6), 6);
         }
 
-        return bcadd($total, '0', 2);
+        return $this->normalizeHalfUpToTwoDecimals($total);
+    }
+
+    /**
+     * Bulatkan nilai skala-6 ke 2dp half-up (setengah menjauhi nol):
+     * nilai non-negatif ditambah 0.005 lalu di-truncate ke 2dp; nilai
+     * negatif dikurangi 0.005 lalu di-truncate ke 2dp (jalur negatif
+     * tidak sah di domain harga, tetapi ditangani benar bila muncul).
+     */
+    private function normalizeHalfUpToTwoDecimals(string $totalScale6): string
+    {
+        $isNegative = bccomp($totalScale6, '0', 6) < 0;
+        $adjusted = $isNegative
+            ? bcsub($totalScale6, '0.005000', 6)
+            : bcadd($totalScale6, '0.005000', 6);
+
+        return bcadd($adjusted, '0', 2);
     }
 
     /**
