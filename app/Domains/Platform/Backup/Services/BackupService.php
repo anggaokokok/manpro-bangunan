@@ -49,9 +49,10 @@ class BackupService
         $timestamp = now()->format('YmdHis');
         $backupKey = sprintf('backups/%s/%s/%s-manpro.sql.enc', now()->format('Y'), now()->format('m'), $timestamp);
 
-        [$dumpSql, $dumpEnc] = $this->temporaryPaths();
+        $temporaryDirectory = $this->createPrivateTemporaryDirectory();
 
         try {
+            [$dumpSql, $dumpEnc] = $this->temporaryPaths($temporaryDirectory);
             $this->dumpDatabase($connection, $dumpSql);
             $this->encryptFile($dumpSql, $dumpEnc, $encryptionKey);
             $this->putFile($this->backupDisk(), $backupKey, $dumpEnc);
@@ -60,7 +61,7 @@ class BackupService
 
             return $backupKey;
         } finally {
-            $this->removeTemporaryFiles($dumpSql, $dumpEnc);
+            $this->removeTemporaryDirectory($temporaryDirectory);
         }
     }
 
@@ -90,15 +91,16 @@ class BackupService
             throw new RuntimeException('Berkas backup tidak ditemukan: '.$backupKey);
         }
 
-        [$dumpSql, $dumpEnc] = $this->temporaryPaths();
+        $temporaryDirectory = $this->createPrivateTemporaryDirectory();
 
         try {
+            [$dumpSql, $dumpEnc] = $this->temporaryPaths($temporaryDirectory);
             $this->copyBackupToFile($backupKey, $dumpEnc);
             $this->decryptFile($dumpEnc, $dumpSql, $encryptionKey);
             $this->emptyPublicSchema();
             $this->loadDump($connection, $dumpSql);
         } finally {
-            $this->removeTemporaryFiles($dumpSql, $dumpEnc);
+            $this->removeTemporaryDirectory($temporaryDirectory);
         }
 
         DB::purge('pgsql_restore');
@@ -327,22 +329,95 @@ class BackupService
     }
 
     /**
-     * @return array{0: string, 1: string} [path SQL, path terenkripsi]
+     * Satu direktori temp privat per-run: dibuat 0700 di bawah
+     * storage/app/private-backup-tmp (bukan /tmp bersama), sehingga
+     * plaintext dump/dekripsi tidak pernah terekspos izin umask/shared
+     * temp selama proses eksternal berjalan. Mode dipaksa eksplisit
+     * (mkdir tunduk pada umask, chmod menegakkannya).
      */
-    private function temporaryPaths(): array
+    private function createPrivateTemporaryDirectory(): string
     {
-        $base = (string) tempnam(sys_get_temp_dir(), 'manpro-backup-');
-        @unlink($base);
+        $baseDirectory = storage_path('app/private-backup-tmp');
 
-        return [$base.'.sql', $base.'.enc'];
-    }
+        if (! is_dir($baseDirectory) && ! @mkdir($baseDirectory, 0700, true) && ! is_dir($baseDirectory)) {
+            throw new RuntimeException('Tidak dapat membuat direktori temp privat backup: '.$baseDirectory);
+        }
 
-    private function removeTemporaryFiles(string ...$paths): void
-    {
-        foreach ($paths as $path) {
-            if (is_file($path)) {
-                @unlink($path);
+        @chmod($baseDirectory, 0700);
+
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            $directory = $baseDirectory.'/run-'.bin2hex(random_bytes(8));
+
+            if (@mkdir($directory, 0700)) {
+                @chmod($directory, 0700);
+
+                return $directory;
             }
         }
+
+        throw new RuntimeException('Tidak dapat membuat direktori temp privat backup per-run.');
+    }
+
+    /**
+     * Buat kedua berkas target (SQL plaintext + terenkripsi) di dalam
+     * direktori privat dengan mode 0600 SEBELUM proses eksternal
+     * berjalan — tanpa pola tempnam+unlink+recreate yang membuka
+     * jendela perlombaan/izin umask. Proses eksternal menimpa berkas
+     * yang sudah ada, sehingga mode 0600 dipertahankan.
+     *
+     * @return array{0: string, 1: string} [path SQL, path terenkripsi]
+     */
+    private function temporaryPaths(string $directory): array
+    {
+        $dumpSql = $directory.'/dump.sql';
+        $dumpEnc = $directory.'/dump.sql.enc';
+
+        $this->createPrivateFile($dumpSql);
+        $this->createPrivateFile($dumpEnc);
+
+        return [$dumpSql, $dumpEnc];
+    }
+
+    private function createPrivateFile(string $path): void
+    {
+        $handle = @fopen($path, 'xb');
+
+        if ($handle === false) {
+            throw new RuntimeException('Tidak dapat membuat berkas temp privat backup: '.$path);
+        }
+
+        fclose($handle);
+        @chmod($path, 0600);
+    }
+
+    /**
+     * Cleanup rekursif direktori temp per-run (berkas + direktori),
+     * dipanggil di finally untuk jalur sukses maupun gagal.
+     */
+    private function removeTemporaryDirectory(string $directory): void
+    {
+        if (is_file($directory) || is_link($directory)) {
+            @unlink($directory);
+
+            return;
+        }
+
+        if (! is_dir($directory)) {
+            return;
+        }
+
+        $entries = scandir($directory);
+
+        if ($entries !== false) {
+            foreach ($entries as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+
+                $this->removeTemporaryDirectory($directory.'/'.$entry);
+            }
+        }
+
+        @rmdir($directory);
     }
 }
