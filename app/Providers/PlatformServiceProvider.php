@@ -65,6 +65,10 @@ use App\Domains\Platform\Numbering\Policies\DocumentNumberTemplatePolicy;
 use App\Domains\Platform\Periods\Models\ProjectPeriod;
 use App\Domains\Platform\Periods\Policies\ProjectPeriodPolicy;
 use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Procurement\Models\PurchaseRequest;
+use App\Domains\Procurement\Models\PurchaseRequestLine;
+use App\Domains\Procurement\Policies\PurchaseRequestLinePolicy;
+use App\Domains\Procurement\Policies\PurchaseRequestPolicy;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
@@ -113,6 +117,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ScheduleTaskDependency::class, ScheduleTaskDependencyPolicy::class);
         Gate::policy(ScheduleTaskRabAllocation::class, ScheduleTaskRabAllocationPolicy::class);
         Gate::policy(ScheduleCurvePoint::class, ScheduleCurvePointPolicy::class);
+        Gate::policy(PurchaseRequest::class, PurchaseRequestPolicy::class);
+        Gate::policy(PurchaseRequestLine::class, PurchaseRequestLinePolicy::class);
 
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,

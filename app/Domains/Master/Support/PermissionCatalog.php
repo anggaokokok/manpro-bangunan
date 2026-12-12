@@ -126,6 +126,14 @@ class PermissionCatalog
             'engineering.schedule-allocations.delete',
             'engineering.schedule-curves.view',
             'engineering.schedule-curves.generate',
+            // Procurement (Task 1): hanya permission yang permukaannya
+            // ada di resource MRQ — view (list), create (halaman create
+            // lewat service), update (edit Draft + aksi submit/cancel).
+            // `delete` sengaja TIDAK di-seed: tidak ada permukaan hapus
+            // MRQ (arsip dokumen memakai cancel, pola amendment).
+            'procurement.purchase-requests.view',
+            'procurement.purchase-requests.create',
+            'procurement.purchase-requests.update',
         ];
     }
 }
