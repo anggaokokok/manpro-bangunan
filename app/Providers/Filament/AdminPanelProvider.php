@@ -4,6 +4,9 @@ namespace App\Providers\Filament;
 
 use App\Domains\Contract\Filament\Resources\ContractResource;
 use App\Domains\Contract\Filament\Resources\ProjectResource;
+use App\Domains\Contract\Filament\Resources\TenderBidResource;
+use App\Domains\Contract\Filament\Resources\TenderClarificationResource;
+use App\Domains\Contract\Filament\Resources\TenderResource;
 use App\Domains\Documents\Filament\Resources\DocumentAttachmentResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
@@ -11,14 +14,14 @@ use App\Domains\Master\Filament\Resources\CompanyResource;
 use App\Domains\Master\Filament\Resources\EquipmentResource;
 use App\Domains\Master\Filament\Resources\MaterialCategoryResource;
 use App\Domains\Master\Filament\Resources\MaterialResource;
+use App\Domains\Master\Filament\Resources\RoleResource;
 use App\Domains\Master\Filament\Resources\SubcontractorResource;
 use App\Domains\Master\Filament\Resources\SupplierResource;
 use App\Domains\Master\Filament\Resources\UnitResource;
+use App\Domains\Master\Filament\Resources\UserResource;
 use App\Domains\Master\Filament\Resources\WorkerResource;
 use App\Domains\Master\Filament\Resources\WorkItemCategoryResource;
 use App\Domains\Master\Filament\Resources\WorkItemResource;
-use App\Domains\Master\Filament\Resources\RoleResource;
-use App\Domains\Master\Filament\Resources\UserResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalChainConfigResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalDelegationResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalRequestResource;
@@ -79,6 +82,9 @@ class AdminPanelProvider extends PanelProvider
                 WorkItemResource::class,
                 ProjectResource::class,
                 ContractResource::class,
+                TenderResource::class,
+                TenderBidResource::class,
+                TenderClarificationResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

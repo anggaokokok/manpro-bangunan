@@ -78,6 +78,10 @@ class PermissionCatalog
             'contract.contracts.create',
             'contract.contracts.update',
             'contract.contracts.delete',
+            'contract.tenders.view',
+            'contract.tenders.create',
+            'contract.tenders.update',
+            'contract.tenders.delete',
         ];
     }
 }

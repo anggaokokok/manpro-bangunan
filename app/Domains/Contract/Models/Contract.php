@@ -54,6 +54,7 @@ class Contract extends Model
         'company_id',
         'branch_id',
         'project_id',
+        'tender_id',
         'number',
         'value',
         'currency_code',
@@ -123,6 +124,17 @@ class Contract extends Model
     public function project(): BelongsTo
     {
         return $this->belongsTo(Project::class);
+    }
+
+    /**
+     * Tender asal kontrak hasil award (Task 4); null untuk kontrak
+     * yang dibuat manual lewat ContractService (Task 3).
+     *
+     * @return BelongsTo<Tender, $this>
+     */
+    public function tender(): BelongsTo
+    {
+        return $this->belongsTo(Tender::class);
     }
 
     /**
