@@ -12,18 +12,29 @@ use App\Domains\Master\Models\Material;
 use App\Domains\Master\Models\Supplier;
 use App\Domains\Master\Models\Unit;
 use App\Domains\Master\Models\User;
+use App\Domains\Master\Services\MaterialService;
+use App\Domains\Platform\Approvals\Services\ApprovalConfigService;
+use App\Domains\Platform\Approvals\Services\ApprovalService;
 use App\Domains\Platform\Audit\Models\AuditLog;
+use App\Domains\Platform\Currency\Models\Currency;
+use App\Domains\Platform\Currency\Models\ExchangeRate;
+use App\Domains\Platform\Numbering\Models\IssuedDocumentNumber;
 use App\Domains\Procurement\Filament\Resources\Pages\CreatePurchaseOrder;
 use App\Domains\Procurement\Filament\Resources\Pages\EditPurchaseOrder;
+use App\Domains\Procurement\Filament\Resources\Pages\ListPurchaseOrders;
+use App\Domains\Procurement\Filament\Resources\Pages\ViewPurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
+use App\Domains\Procurement\Services\MaterialApprovalService;
 use App\Domains\Procurement\Services\PurchaseOrderService;
 use App\Domains\Procurement\Services\PurchaseRequestService;
 use Database\Seeders\RolesPermissionsSeeder;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -559,6 +570,526 @@ class PurchaseOrderTest extends TestCase
         $this->assertNull($fresh->number);
     }
 
+    public function test_issue_critical_line_without_approved_material_approval_is_rejected_before_number(): void
+    {
+        Storage::fake('s3');
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $pm = $this->userWithRole('Project Manager', $company->id, $branch->id);
+        $this->useCompanyContext($actor);
+        app(ApprovalConfigService::class)->seedDefault('material_approval', $company->id, [
+            ['role' => 'Project Manager', 'label' => 'Project Manager'],
+        ]);
+
+        $service = app(PurchaseOrderService::class);
+        // Draft PO material kritis (tanpa submittal) + baris material non-kritis.
+        $draft = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [
+                ['material_id' => $kritikal->id, 'quantity' => '60.0000', 'unit_price' => '150000.00'],
+                ['material_id' => $biasa->id, 'quantity' => '5.0000', 'unit_price' => '25000.00'],
+            ],
+        ], $actor);
+
+        try {
+            $service->issue($draft->id, $actor);
+            $this->fail('PO kritis tanpa MaterialApproval Approved harus ditolak saat terbit.');
+        } catch (DomainException $e) {
+            $this->assertSame('MATERIAL_APPROVAL_REQUIRED', $e->getMessage());
+        }
+        $this->assertNull($draft->fresh()->number);
+        $this->assertSame('Draft', $draft->fresh()->status);
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+
+        // Submittal Submitted (bukan Approved) untuk material+proyek yang sama
+        // tetap tidak membuka gate.
+        $maService = app(MaterialApprovalService::class);
+        $ma = $maService->create([
+            'project_id' => $project->id, 'material_id' => $kritikal->id,
+        ], $actor);
+        $maService->attachCertificate(
+            $ma->id, UploadedFile::fake()->create('sertifikat.pdf', 120, 'application/pdf'), $actor);
+        $request = $maService->submitForApproval($ma->id, $actor);
+        $this->assertSame('Submitted', $ma->fresh()->status);
+
+        try {
+            $service->issue($draft->id, $actor);
+            $this->fail('Submittal Submitted belum Approved harus tetap MATERIAL_APPROVAL_REQUIRED.');
+        } catch (DomainException $e) {
+            $this->assertSame('MATERIAL_APPROVAL_REQUIRED', $e->getMessage());
+        }
+        $this->assertNull($draft->fresh()->number);
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+
+        // Sesudah di-approve checker, issue yang sama berhasil dan nomor
+        // pertama bucket ini adalah 000001 (tidak terbakar).
+        app(ApprovalService::class)->approve($request->id, $pm->id);
+        $this->assertSame('Approved', $ma->fresh()->status);
+
+        $issued = $service->issue($draft->id, $actor);
+        $this->assertSame('KNS-JKT-PRJ001-PURCHASE_ORDER-2026-000001', $issued->number);
+        $this->assertSame('1.000000', (string) $issued->exchange_rate_to_project);
+        $this->assertSame($actor->id, (int) $issued->issued_by);
+        $this->assertNotNull($issued->issued_at);
+        $this->assertSame('Issued', $issued->status);
+        $this->assertSame(1, $this->purchaseOrderRegistryCount());
+        // Tepat satu audit manual `issued`; observer generik ditekan.
+        $this->assertSame(1, $this->purchaseOrderAuditCount($draft->id, 'issued'));
+        $this->assertSame(0, $this->purchaseOrderAuditCount($draft->id, 'updated'));
+    }
+
+    public function test_material_flipped_to_critical_after_draft_blocks_issue_without_approval(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $engineering = $this->engineeringUser($company->id, $branch->id);
+        $this->useCompanyContext($actor);
+
+        // Draft berisi material non-kritis; Engineering menandai kritis
+        // lewat MaterialService::updateCriticality sesudah Draft dibuat.
+        $draft = app(PurchaseOrderService::class)->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '5.0000', 'unit_price' => '25000.00']],
+        ], $actor);
+
+        app(MaterialService::class)->updateCriticality($biasa->id, true, $engineering);
+        $this->assertTrue($biasa->fresh()->is_critical);
+
+        try {
+            app(PurchaseOrderService::class)->issue($draft->id, $actor);
+            $this->fail('Material yang di-flip kritis sesudah Draft harus digate saat terbit.');
+        } catch (DomainException $e) {
+            $this->assertSame('MATERIAL_APPROVAL_REQUIRED', $e->getMessage());
+        }
+        $this->assertNull($draft->fresh()->number);
+        $this->assertSame('Draft', $draft->fresh()->status);
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+    }
+
+    public function test_material_flipped_to_noncritical_after_draft_issues_without_approval(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $engineering = $this->engineeringUser($company->id, $branch->id);
+        $this->useCompanyContext($actor);
+
+        $draft = app(PurchaseOrderService::class)->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $kritikal->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+
+        // Flag TERKINI yang dibaca gate: kritis yang diturunkan lagi
+        // sebelum terbit tidak lagi digate walau dulu kritis.
+        app(MaterialService::class)->updateCriticality($kritikal->id, false, $engineering);
+        $this->assertFalse($kritikal->fresh()->is_critical);
+
+        $issued = app(PurchaseOrderService::class)->issue($draft->id, $actor);
+        $this->assertSame('KNS-JKT-PRJ001-PURCHASE_ORDER-2026-000001', $issued->number);
+        $this->assertSame('1.000000', (string) $issued->exchange_rate_to_project);
+    }
+
+    public function test_non_critical_only_po_issues_without_any_material_approval(): void
+    {
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+
+        // PO hanya material is_critical=false: issue langsung berhasil —
+        // material master non-kritis terbukti tidak digate.
+        $draft = app(PurchaseOrderService::class)->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '5.0000', 'unit_price' => '25000.00']],
+        ], $actor);
+
+        $issued = app(PurchaseOrderService::class)->issue($draft->id, $actor);
+        $this->assertSame('KNS-JKT-PRJ001-PURCHASE_ORDER-2026-000001', $issued->number);
+        $this->assertSame('1.000000', (string) $issued->exchange_rate_to_project);
+        $this->assertSame($actor->id, (int) $issued->issued_by);
+        $this->assertNotNull($issued->issued_at);
+        $this->assertSame('Issued', $issued->status);
+        $this->assertSame(1, $this->purchaseOrderRegistryCount());
+        $this->assertSame(1, $this->purchaseOrderAuditCount($draft->id, 'issued'));
+        $this->assertSame(0, $this->purchaseOrderAuditCount($draft->id, 'updated'));
+    }
+
+    public function test_issue_rechecks_party_and_material_usability_at_issue_time(): void
+    {
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $service = app(PurchaseOrderService::class);
+
+        // Supplier diarsipkan antara Draft dan issue -> SUPPLIER_NOT_USABLE.
+        $draftArchivedSupplier = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+        $supplier->delete();
+
+        try {
+            $service->issue($draftArchivedSupplier->id, $actor);
+            $this->fail('Supplier terarsip sesudah Draft harus SUPPLIER_NOT_USABLE saat terbit.');
+        } catch (DomainException $e) {
+            $this->assertSame('SUPPLIER_NOT_USABLE', $e->getMessage());
+        }
+
+        // Supplier dinonaktifkan antara Draft dan issue -> kode yang sama.
+        $inactiveSupplier = Supplier::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $draftInactiveSupplier = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $inactiveSupplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+        $inactiveSupplier->forceFill(['is_active' => false])->saveQuietly();
+
+        try {
+            $service->issue($draftInactiveSupplier->id, $actor);
+            $this->fail('Supplier nonaktif sesudah Draft harus SUPPLIER_NOT_USABLE saat terbit.');
+        } catch (DomainException $e) {
+            $this->assertSame('SUPPLIER_NOT_USABLE', $e->getMessage());
+        }
+
+        // Kontrak diarsipkan antara Draft dan issue -> CONTRACT_OUT_OF_SCOPE.
+        $usableSupplier = Supplier::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $contract = Contract::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+        ]);
+        $draftArchivedContract = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $usableSupplier->id,
+            'contract_id' => $contract->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+        $contract->delete();
+
+        try {
+            $service->issue($draftArchivedContract->id, $actor);
+            $this->fail('Kontrak terarsip sesudah Draft harus CONTRACT_OUT_OF_SCOPE saat terbit.');
+        } catch (DomainException $e) {
+            $this->assertSame('CONTRACT_OUT_OF_SCOPE', $e->getMessage());
+        }
+
+        // Material diarsipkan antara Draft dan issue -> MATERIAL_NOT_USABLE.
+        $archivedMaterial = Material::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'unit_id' => $unit->id, 'is_critical' => false,
+        ]);
+        $draftArchivedMaterial = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $usableSupplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $archivedMaterial->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+        $archivedMaterial->delete();
+
+        try {
+            $service->issue($draftArchivedMaterial->id, $actor);
+            $this->fail('Material terarsip sesudah Draft harus MATERIAL_NOT_USABLE saat terbit.');
+        } catch (DomainException $e) {
+            $this->assertSame('MATERIAL_NOT_USABLE', $e->getMessage());
+        }
+
+        // Material dinonaktifkan antara Draft dan issue -> kode yang sama.
+        $inactiveMaterial = Material::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'unit_id' => $unit->id, 'is_critical' => false,
+        ]);
+        $draftInactiveMaterial = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $usableSupplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $inactiveMaterial->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+        $inactiveMaterial->forceFill(['is_active' => false])->saveQuietly();
+
+        try {
+            $service->issue($draftInactiveMaterial->id, $actor);
+            $this->fail('Material nonaktif sesudah Draft harus MATERIAL_NOT_USABLE saat terbit.');
+        } catch (DomainException $e) {
+            $this->assertSame('MATERIAL_NOT_USABLE', $e->getMessage());
+        }
+
+        // Seluruh penolakan terjadi sebelum alokasi nomor mana pun.
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+        foreach ([$draftArchivedSupplier, $draftInactiveSupplier, $draftArchivedContract, $draftArchivedMaterial, $draftInactiveMaterial] as $draft) {
+            $this->assertSame('Draft', $draft->fresh()->status);
+            $this->assertNull($draft->fresh()->number);
+        }
+    }
+
+    public function test_issue_snapshots_exchange_rate_and_rejects_missing_rate_before_number(): void
+    {
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        Currency::query()->create(['code' => 'USD', 'name' => 'US Dollar', 'is_default' => false]);
+        $this->useCompanyContext($actor);
+        $service = app(PurchaseOrderService::class);
+
+        // PO USD pada proyek IDR tanpa baris kurs efektif -> ditolak
+        // sebelum nomor; registry PURCHASE_ORDER tetap kosong.
+        $draft = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'currency_code' => 'USD',
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '100.00']],
+        ], $actor);
+
+        try {
+            $service->issue($draft->id, $actor);
+            $this->fail('Kurs USD->IDR yang hilang harus EXCHANGE_RATE_NOT_FOUND sebelum nomor.');
+        } catch (DomainException $e) {
+            $this->assertSame('EXCHANGE_RATE_NOT_FOUND', $e->getMessage());
+        }
+        $this->assertNull($draft->fresh()->number);
+        $this->assertSame('Draft', $draft->fresh()->status);
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+
+        // Baris `exchange_rates` efektif terhadap order_date -> snapshot
+        // 6dp persis tersimpan pada PO yang sama.
+        ExchangeRate::factory()->create([
+            'company_id' => $company->id,
+            'from_currency' => 'USD', 'to_currency' => 'IDR',
+            'rate' => '16000.500000', 'effective_at' => '2026-03-01 00:00:00',
+        ]);
+
+        $issued = $service->issue($draft->id, $actor);
+        $this->assertSame('16000.500000', (string) $issued->exchange_rate_to_project);
+        $this->assertSame('KNS-JKT-PRJ001-PURCHASE_ORDER-2026-000001', $issued->number);
+        $this->assertSame('Issued', $issued->status);
+    }
+
+    public function test_issued_po_lines_are_frozen_and_cancel_rules(): void
+    {
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $service = app(PurchaseOrderService::class);
+
+        $draft = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '5.0000', 'unit_price' => '25000.00']],
+        ], $actor);
+        $issued = $service->issue($draft->id, $actor);
+        $issuedNumber = $issued->number;
+
+        // Baris PO beku sesudah terbit.
+        try {
+            $service->updateDraftLines($issued->id, [
+                'supplier_id' => $supplier->id,
+                'order_date' => '2026-03-06',
+                'lines' => [['material_id' => $biasa->id, 'quantity' => '6.0000', 'unit_price' => '25000.00']],
+            ], $actor);
+            $this->fail('updateDraftLines pada Issued harus PURCHASE_ORDER_NOT_DRAFT.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_ORDER_NOT_DRAFT', $e->getMessage());
+        }
+
+        // Issue kedua pada PO yang sama ditolak tanpa nomor baru.
+        try {
+            $service->issue($issued->id, $actor);
+            $this->fail('Issue kedua harus PURCHASE_ORDER_NOT_DRAFT.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_ORDER_NOT_DRAFT', $e->getMessage());
+        }
+        $this->assertSame($issuedNumber, $issued->fresh()->number);
+        $this->assertSame(1, $this->purchaseOrderRegistryCount());
+
+        // Cancel dari Issued pada tahap ini -> PURCHASE_ORDER_NOT_CANCELLABLE
+        // (aturan Issued lengkap dipin Task 7/9 sesuai staging Interfaces).
+        try {
+            $service->cancel($issued->id, $actor);
+            $this->fail('Cancel dari Issued pada tahap ini harus PURCHASE_ORDER_NOT_CANCELLABLE.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_ORDER_NOT_CANCELLABLE', $e->getMessage());
+        }
+        $this->assertSame('Issued', $issued->fresh()->status);
+
+        // Cancel dari Draft berhasil menjadi Cancelled dengan satu audit
+        // manual `cancelled` (observer generik ditekan).
+        $draftToCancel = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+        $cancelled = $service->cancel($draftToCancel->id, $actor);
+        $this->assertSame('Cancelled', $cancelled->status);
+        $this->assertSame(1, $this->purchaseOrderAuditCount($draftToCancel->id, 'cancelled'));
+        $this->assertSame(0, $this->purchaseOrderAuditCount($draftToCancel->id, 'updated'));
+
+        // Cancel dari Cancelled dan dari Completed selalu ditolak.
+        try {
+            $service->cancel($cancelled->id, $actor);
+            $this->fail('Cancel kedua harus PURCHASE_ORDER_NOT_CANCELLABLE.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_ORDER_NOT_CANCELLABLE', $e->getMessage());
+        }
+
+        $completed = PurchaseOrder::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'status' => PurchaseOrder::STATUS_COMPLETED,
+            'number' => 'KNS-JKT-PRJ001-PURCHASE_ORDER-2026-000099',
+        ]);
+
+        try {
+            $service->cancel($completed->id, $actor);
+            $this->fail('Cancel dari Completed harus PURCHASE_ORDER_NOT_CANCELLABLE.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_ORDER_NOT_CANCELLABLE', $e->getMessage());
+        }
+        $this->assertSame('Completed', $completed->fresh()->status);
+    }
+
+    public function test_closed_project_rejects_issue_before_numbering(): void
+    {
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $service = app(PurchaseOrderService::class);
+
+        $draft = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+
+        $project->forceFill(['status' => Project::STATUS_CLOSED])->save();
+
+        try {
+            $service->issue($draft->id, $actor);
+            $this->fail('Issue pada proyek Closed harus PROJECT_CLOSED sebelum nomor.');
+        } catch (DomainException $e) {
+            $this->assertSame('PROJECT_CLOSED', $e->getMessage());
+        }
+        $this->assertNull($draft->fresh()->number);
+        $this->assertSame('Draft', $draft->fresh()->status);
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+    }
+
+    public function test_issue_rejects_when_parent_mrq_cancelled_after_draft(): void
+    {
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $poService = app(PurchaseOrderService::class);
+        $requestLine = $this->submittedRequestLine($project, $biasa, $actor, '100.0000');
+
+        $draft = $poService->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [[
+                'material_id' => $biasa->id,
+                'purchase_request_line_id' => $requestLine->id,
+                'quantity' => '10.0000', 'unit_price' => '1000.00',
+            ]],
+        ], $actor);
+
+        // MRQ induk di-cancel sesudah Draft dibuat (dari Submitted sah
+        // di Task 1): penerbitan PO wajib menolak fail-closed sebelum
+        // nomor (ruling re-check MRQ saat issue).
+        app(PurchaseRequestService::class)->cancel((int) $requestLine->purchase_request_id, $actor);
+
+        try {
+            $poService->issue($draft->id, $actor);
+            $this->fail('MRQ induk Cancelled harus menolak issue sebelum nomor.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_REQUEST_NOT_SUBMITTED', $e->getMessage());
+        }
+        $this->assertNull($draft->fresh()->number);
+        $this->assertSame('Draft', $draft->fresh()->status);
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+    }
+
+    public function test_issue_and_cancel_cross_scope_actor_is_rejected_before_number(): void
+    {
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $service = app(PurchaseOrderService::class);
+
+        $draft = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+
+        $otherBranch = Branch::factory()->create(['company_id' => $company->id, 'code' => 'SBY']);
+        $otherBranchActor = User::factory()->create(['company_id' => $company->id, 'branch_id' => $otherBranch->id]);
+        $foreignCompany = Company::factory()->create(['code' => 'AFK']);
+        $foreignActor = User::factory()->create(['company_id' => $foreignCompany->id, 'branch_id' => $branch->id]);
+
+        foreach ([$otherBranchActor, $foreignActor] as $outsideActor) {
+            $this->useCompanyContext($outsideActor);
+
+            try {
+                $service->issue($draft->id, $outsideActor);
+                $this->fail('Issue oleh aktor di luar scope harus AuthorizationException.');
+            } catch (AuthorizationException) {
+                $this->assertTrue(true);
+            }
+
+            try {
+                $service->cancel($draft->id, $outsideActor);
+                $this->fail('Cancel oleh aktor di luar scope harus AuthorizationException.');
+            } catch (AuthorizationException) {
+                $this->assertTrue(true);
+            }
+        }
+
+        $this->assertSame('Draft', $draft->fresh()->status);
+        $this->assertNull($draft->fresh()->number);
+        $this->assertSame(0, $this->purchaseOrderRegistryCount());
+    }
+
+    public function test_filament_issue_and_cancel_actions_on_table_and_view(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $project, $unit, $kritikal, $biasa, $supplier, $actor] = $this->scenario();
+        $actor->givePermissionTo(['procurement.purchase-orders.view', 'procurement.purchase-orders.create', 'procurement.purchase-orders.update']);
+        $this->useCompanyContext($actor);
+        $this->actingAs($actor);
+        $service = app(PurchaseOrderService::class);
+
+        $draft = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '5.0000', 'unit_price' => '25000.00']],
+        ], $actor);
+
+        // Aksi tabel `issue` menerbitkan Draft yang sama lewat service.
+        Livewire::test(ListPurchaseOrders::class)
+            ->assertTableActionVisible('issue', $draft)
+            ->assertTableActionVisible('cancel', $draft)
+            ->callTableAction('issue', $draft);
+
+        $issued = $draft->fresh();
+        $this->assertSame('Issued', $issued->status);
+        $this->assertSame('KNS-JKT-PRJ001-PURCHASE_ORDER-2026-000001', $issued->number);
+        $this->assertSame('1.000000', (string) $issued->exchange_rate_to_project);
+
+        // Aksi halaman view `cancel` membatalkan Draft lain lewat service.
+        $draftToCancel = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+
+        Livewire::test(ViewPurchaseOrder::class, ['record' => $draftToCancel->id])
+            ->assertActionVisible('cancel')
+            ->callAction('cancel');
+
+        $this->assertSame('Cancelled', $draftToCancel->fresh()->status);
+
+        // Halaman view Draft lain menampilkan aksi `issue` yang terlihat.
+        $draftForView = $service->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $biasa->id, 'quantity' => '2.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+
+        Livewire::test(ViewPurchaseOrder::class, ['record' => $draftForView->id])
+            ->assertActionVisible('issue')
+            ->callAction('issue');
+
+        $this->assertSame('Issued', $draftForView->fresh()->status);
+        $this->assertNotNull($draftForView->fresh()->number);
+    }
+
     /**
      * Buat baris MRQ Submitted untuk satu material proyek.
      */
@@ -572,6 +1103,41 @@ class PurchaseOrderTest extends TestCase
         $prService->submit($pr->id, $actor);
 
         return $pr->fresh()->lines->sole();
+    }
+
+    private function purchaseOrderRegistryCount(): int
+    {
+        return IssuedDocumentNumber::query()
+            ->where('document_type', 'PURCHASE_ORDER')
+            ->count();
+    }
+
+    private function purchaseOrderAuditCount(int $purchaseOrderId, string $event): int
+    {
+        return AuditLog::query()
+            ->where('auditable_type', PurchaseOrder::class)
+            ->where('auditable_id', $purchaseOrderId)
+            ->where('event', $event)
+            ->count();
+    }
+
+    private function userWithRole(string $role, ?int $companyId, ?int $branchId): User
+    {
+        $user = User::factory()->create([
+            'company_id' => $companyId,
+            'branch_id' => $branchId,
+        ]);
+        $user->assignRole($role);
+
+        return $user;
+    }
+
+    private function engineeringUser(?int $companyId, ?int $branchId): User
+    {
+        $user = $this->userWithRole('Engineering', $companyId, $branchId);
+        $user->givePermissionTo('master.materials.set_criticality');
+
+        return $user;
     }
 
     /**

@@ -8,8 +8,10 @@ use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Master\Models\Material;
 use App\Domains\Master\Models\Supplier;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Currency\Models\Currency;
 use App\Domains\Platform\Currency\Services\CurrencyService;
+use App\Domains\Platform\Numbering\Services\DocumentNumberService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
@@ -22,24 +24,56 @@ use DateTimeInterface;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Satu-satunya pembuat/pengubah PO material Draft (subset Task 3
- * Tahap 4): `createDraft` dan `updateDraftLines`. Penerbitan
- * (`issue()` + nomor P-12 + snapshot kurs) dan `cancel()` adalah
- * Task 4 — service ini sengaja tidak memuat keduanya.
+ * Satu-satunya pembuat/pengubah dan penerbit PO material:
+ * `createDraft` dan `updateDraftLines` (Task 3 Tahap 4) serta
+ * penerbitan `issue()` (nomor P-12 + snapshot kurs) dan `cancel()`
+ * (Task 4 Tahap 4).
  *
  * PO lahir sebagai Draft tanpa nomor: `number` dan
  * `exchange_rate_to_project` tetap null sepanjang Draft dan
- * penomoran tidak dialokasikan pada tahap ini sama sekali.
+ * penomoran P-12 hanya dialokasikan saat terbit lewat `issue()`.
  *
  * Gate material-kritis TIDAK ditegakkan di Draft: baris material
  * `is_critical` boleh masuk Draft tanpa MaterialApproval Approved.
- * Gate itu milik `issue()` Task 4 yang membaca flag terkini.
+ * Gate itu ditegakkan `issue()` yang membaca flag `is_critical`
+ * TERKINI dari master saat terbit (material yang di-flip kritis
+ * sesudah Draft wajib Approved; yang diturunkan lagi tidak digate).
+ *
+ * Urutan `issue()` dikunci (semua pemeriksaan SEBELUM nomor
+ * dialokasikan): muat PO tanpa global scope, aktor `withinScope`
+ * strict, proyek tidak Closed, status wajib Draft, PO wajib
+ * minimal satu baris, pemeriksaan ulang usability (supplier,
+ * kontrak se-proyek tidak terarsip, material per baris), re-check
+ * MRQ induk setiap baris masih Submitted (`PURCHASE_REQUEST_NOT_
+ * SUBMITTED` fail-closed; brief Task 4 tidak menamai kode ini
+ * sehingga dipakai pola kode MRQ existing), gate per baris
+ * kritis via `MaterialApprovalService::assertApprovedFor` persis
+ * signature-nya, snapshot kurs `CurrencyService::snapshotRate`
+ * (null -> `EXCHANGE_RATE_NOT_FOUND`), alokasi nomor
+ * `DocumentNumberService::next(..., 'purchase_order', at:
+ * order_date)`, lalu satu transaksi tulis: kunci header
+ * `lockForUpdate`, periksa ulang status masih Draft pada instance
+ * terkunci, tulis Issued + nomor + snapshot + issued_by/at dan
+ * tepat satu audit manual `issued` (observer generik ditekan).
+ * `issue()` TIDAK memanggil `PeriodLockService::ensureOpen`:
+ * `order_date` adalah tanggal komitmen, bukan posting periode.
+ * Baris PO beku sesudah terbit (`updateDraftLines` menolak
+ * non-Draft).
+ *
+ * `cancel()` bertahap per lahirnya tabel (Interfaces Task 4
+ * mengikat): pada tahap ini hanya dari Draft boleh; dari Issued
+ * (Task 7 menambah cek GoodsReceipt, Task 9 cek Payable pada
+ * method yang sama), Completed, atau Cancelled selalu
+ * `PURCHASE_ORDER_NOT_CANCELLABLE`. Efek Cancelled + tepat satu
+ * audit manual `cancelled`; nomor yang sudah terbit tidak pernah
+ * dipakai ulang.
  *
  * Urutan create/updateDraftLines: proyek/header ditemukan tanpa
  * trashed, aktor se-scope strict, proyek tidak Closed
@@ -109,8 +143,11 @@ class PurchaseOrderService
     use AssertsProjectNotClosed, ChecksCompanyBranch;
 
     public function __construct(
+        private readonly AuditLogger $auditLogger,
         private readonly CompanyContext $companyContext,
         private readonly CurrencyService $currencyService,
+        private readonly DocumentNumberService $documentNumberService,
+        private readonly MaterialApprovalService $materialApprovalService,
     ) {}
 
     /**
@@ -255,6 +292,303 @@ class PurchaseOrderService
 
                     return $locked;
                 });
+            },
+        );
+    }
+
+    /**
+     * Terbitkan PO material Draft: sejajarkan urutan Interfaces
+     * Task 4 persis — scope strict, proyek tidak Closed
+     * (`PROJECT_CLOSED`), status wajib Draft, minimal satu baris,
+     * usable ulang supplier/kontrak/material, re-check MRQ induk,
+     * gate kritis terkini, snapshot kurs, nomor P-12, lalu satu
+     * transaksi terkunci menulis Issued + nomor + snapshot +
+     * issued_by/at dengan tepat satu audit manual `issued`.
+     * Tanpa `PeriodLockService::ensureOpen` (`order_date` bukan
+     * posting periode).
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict header
+     * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NOT_DRAFT | PURCHASE_ORDER_NO_LINES | SUPPLIER_NOT_USABLE | CONTRACT_OUT_OF_SCOPE | MATERIAL_NOT_USABLE | PURCHASE_REQUEST_NOT_SUBMITTED | MATERIAL_APPROVAL_REQUIRED | EXCHANGE_RATE_NOT_FOUND
+     * @throws ModelNotFoundException Bila header tidak ada/terarsip
+     */
+    public function issue(int $purchaseOrderId, User $actor): PurchaseOrder
+    {
+        $purchaseOrder = $this->findPurchaseOrder($purchaseOrderId);
+        $this->assertWithinStrictScope($actor, $purchaseOrder);
+        $project = $this->findProject((int) $purchaseOrder->project_id);
+        $this->assertProjectNotClosed($project);
+        $this->assertDraft($purchaseOrder);
+
+        $lines = $purchaseOrder->lines()->get();
+
+        if ($lines->isEmpty()) {
+            throw new DomainException('PURCHASE_ORDER_NO_LINES');
+        }
+
+        $this->resolveUsableSupplierId($purchaseOrder->supplier_id, $project);
+        $this->resolveContractId($purchaseOrder->contract_id, $project);
+        $resolvedLines = $this->resolveIssuableLines($lines, $project);
+        $this->assertCriticalMaterialsApproved($resolvedLines, $project);
+
+        $orderDate = $this->parseStrictDate($purchaseOrder->order_date, 'order_date', true);
+        $at = new DateTimeImmutable((string) $orderDate);
+
+        $rate = $this->currencyService->snapshotRate(
+            (string) $purchaseOrder->currency_code,
+            (string) $project->currency_code,
+            $at,
+            (int) $project->company_id,
+        );
+
+        if ($rate === null) {
+            throw new DomainException('EXCHANGE_RATE_NOT_FOUND');
+        }
+
+        $exchangeRateToProject = bcadd($rate, '0', 6);
+
+        $companyId = (int) $purchaseOrder->company_id;
+        $branchId = $purchaseOrder->branch_id !== null ? (int) $purchaseOrder->branch_id : null;
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        // Nomor dialokasikan SEBELUM transaksi tulis dibuka (P-12);
+        // seluruh pemeriksaan di atas selesai lebih dulu sehingga
+        // penolakan bisnis tidak membakar nomor.
+        $number = $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            fn (): string => $this->documentNumberService->next(
+                $companyId,
+                $branchId,
+                (string) $project->code,
+                'purchase_order',
+                at: $at,
+            ),
+        );
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            function () use ($purchaseOrderId, $actor, $actorId, $number, $exchangeRateToProject): PurchaseOrder {
+                return DB::transaction(function () use ($purchaseOrderId, $actor, $actorId, $number, $exchangeRateToProject): PurchaseOrder {
+                    // Keputusan otoritatif pada instance terkunci:
+                    // issue konkuren kedua gagal di sini, bukan
+                    // menulis nomor/status ganda untuk PO yang sama.
+                    $locked = $this->lockPurchaseOrder($purchaseOrderId);
+                    $this->assertWithinStrictScope($actor, $locked);
+                    $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
+                    $this->assertDraft($locked);
+
+                    $beforeStatus = (string) $locked->status;
+
+                    $locked->status = PurchaseOrder::STATUS_ISSUED;
+                    $locked->number = $number;
+                    $locked->exchange_rate_to_project = $exchangeRateToProject;
+                    $locked->issued_by = $actorId;
+                    $locked->issued_at = now();
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'issued', ['status' => $beforeStatus], [
+                        'status' => PurchaseOrder::STATUS_ISSUED,
+                        'number' => $number,
+                        'exchange_rate_to_project' => $exchangeRateToProject,
+                        'issued_by' => $actorId,
+                        'issued_at' => $locked->issued_at->format('Y-m-d H:i:s'),
+                    ], $actorId);
+
+                    return $locked;
+                });
+            },
+        );
+    }
+
+    /**
+     * Batalkan PO. Pada tahap Task 4 hanya dari Draft boleh;
+     * dari Issued (cek GoodsReceipt menyusul Task 7, cek Payable
+     * menyusul Task 9 pada method yang sama), Completed, atau
+     * Cancelled selalu `PURCHASE_ORDER_NOT_CANCELLABLE`. Tepat
+     * satu audit manual `cancelled`.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict header
+     * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NOT_CANCELLABLE
+     * @throws ModelNotFoundException Bila header tidak ada/terarsip
+     */
+    public function cancel(int $purchaseOrderId, User $actor): PurchaseOrder
+    {
+        $purchaseOrder = $this->findPurchaseOrder($purchaseOrderId);
+        $this->assertWithinStrictScope($actor, $purchaseOrder);
+        $this->assertProjectNotClosed($this->findProject((int) $purchaseOrder->project_id));
+        $this->assertCancellable($purchaseOrder);
+
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        return $this->companyContext->runWith(
+            (int) $purchaseOrder->company_id,
+            $purchaseOrder->branch_id !== null ? (int) $purchaseOrder->branch_id : null,
+            $actorId,
+            function () use ($purchaseOrderId, $actor, $actorId): PurchaseOrder {
+                return DB::transaction(function () use ($purchaseOrderId, $actor, $actorId): PurchaseOrder {
+                    // Keputusan otoritatif pada instance terkunci
+                    // (pola transisi MRQ/transmittal).
+                    $locked = $this->lockPurchaseOrder($purchaseOrderId);
+                    $this->assertWithinStrictScope($actor, $locked);
+                    $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
+                    $this->assertCancellable($locked);
+
+                    $beforeStatus = (string) $locked->status;
+
+                    $locked->status = PurchaseOrder::STATUS_CANCELLED;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'cancelled', ['status' => $beforeStatus], [
+                        'status' => PurchaseOrder::STATUS_CANCELLED,
+                    ], $actorId);
+
+                    return $locked;
+                });
+            },
+        );
+    }
+
+    /**
+     * Baris segar untuk penerbitan (baris sudah dipastikan tidak
+     * kosong di `issue()`): material tiap baris masih usable saat
+     * terbit, dan MRQ induk tiap rujukan masih Submitted
+     * se-proyek sematerial (re-check ruling: MRQ yang di-cancel
+     * sesudah Draft menolak issue fail-closed sebelum nomor).
+     *
+     * @param  Collection<int, PurchaseOrderLine>  $lines
+     * @return list<array{line: PurchaseOrderLine, material: Material}>
+     *
+     * @throws DomainException MATERIAL_NOT_USABLE | PURCHASE_REQUEST_NOT_SUBMITTED
+     */
+    private function resolveIssuableLines(Collection $lines, Project $project): array
+    {
+        $resolved = [];
+
+        foreach ($lines as $line) {
+            $material = $this->resolveUsableMaterial($line->material_id, $project);
+            $this->assertRelatedRequestStillIssuable($line, $project, $material);
+
+            $resolved[] = [
+                'line' => $line,
+                'material' => $material,
+            ];
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * Re-check rujukan MRQ satu baris PO saat terbit: baris MRQ
+     * dan induknya wajib ada tanpa trashed, induk Submitted
+     * se-proyek, dan material sama. Kode `PURCHASE_REQUEST_NOT_
+     * SUBMITTED` mengikuti pola kode status existing
+     * (`MATERIAL_APPROVAL_NOT_SUBMITTED`/`RAB_REVISION_NOT_
+     * SUBMITTED`); brief Task 4 tidak menamai kode re-check ini.
+     *
+     * @throws DomainException PURCHASE_REQUEST_NOT_SUBMITTED
+     */
+    private function assertRelatedRequestStillIssuable(PurchaseOrderLine $line, Project $project, Material $material): void
+    {
+        if ($line->purchase_request_line_id === null) {
+            return;
+        }
+
+        $requestLine = PurchaseRequestLine::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->find((int) $line->purchase_request_line_id);
+
+        if ($requestLine === null) {
+            throw new DomainException('PURCHASE_REQUEST_NOT_SUBMITTED');
+        }
+
+        $request = PurchaseRequest::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->find((int) $requestLine->purchase_request_id);
+
+        if ($request === null
+            || $request->status !== PurchaseRequest::STATUS_SUBMITTED
+            || (int) $request->project_id !== (int) $project->id
+            || (int) $requestLine->material_id !== (int) $material->id) {
+            throw new DomainException('PURCHASE_REQUEST_NOT_SUBMITTED');
+        }
+    }
+
+    /**
+     * Gate material-kritis saat terbit: hanya baris yang
+     * materialnya `is_critical === true` SAAT INI (material segar
+     * dari master, bukan snapshot Draft) yang wajib submittal
+     * Approved, lewat `assertApprovedFor` persis signature Task 2
+     * (asimetri parameter null apa adanya). Kegagalan pertama
+     * melempar `MATERIAL_APPROVAL_REQUIRED` sebelum nomor.
+     *
+     * @param  list<array{line: PurchaseOrderLine, material: Material}>  $resolvedLines
+     *
+     * @throws DomainException MATERIAL_APPROVAL_REQUIRED
+     */
+    private function assertCriticalMaterialsApproved(array $resolvedLines, Project $project): void
+    {
+        foreach ($resolvedLines as $resolved) {
+            $material = $resolved['material'];
+
+            if ($material->is_critical !== true) {
+                continue;
+            }
+
+            $line = $resolved['line'];
+
+            $this->materialApprovalService->assertApprovedFor(
+                (int) $material->id,
+                (int) $project->id,
+                $line->rab_item_id !== null ? (int) $line->rab_item_id : null,
+                $line->purchase_request_line_id !== null ? (int) $line->purchase_request_line_id : null,
+            );
+        }
+    }
+
+    /**
+     * Aturan cancel tahap Task 4: hanya Draft. Perluasan cek
+     * GoodsReceipt (Task 7) dan Payable (Task 9) hidup pada
+     * `cancel()` yang sama di task masing-masing.
+     *
+     * @throws DomainException PURCHASE_ORDER_NOT_CANCELLABLE
+     */
+    private function assertCancellable(PurchaseOrder $purchaseOrder): void
+    {
+        if ($purchaseOrder->status !== PurchaseOrder::STATUS_DRAFT) {
+            throw new DomainException('PURCHASE_ORDER_NOT_CANCELLABLE');
+        }
+    }
+
+    /**
+     * Tulis satu baris audit domain yang ter-scope company/branch
+     * header dan beraktor $actorId, apa pun CompanyContext
+     * pemanggil saat ini (pola PurchaseRequestService).
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     */
+    private function writeAudit(PurchaseOrder $purchaseOrder, string $event, array $before, array $after, int $actorId): void
+    {
+        $this->companyContext->runWith(
+            (int) $purchaseOrder->company_id,
+            $purchaseOrder->branch_id !== null ? (int) $purchaseOrder->branch_id : null,
+            $actorId,
+            function () use ($purchaseOrder, $event, $before, $after, $actorId): void {
+                $this->auditLogger->log(
+                    $event,
+                    PurchaseOrder::class,
+                    (int) $purchaseOrder->id,
+                    $before,
+                    $after,
+                    $actorId,
+                );
             },
         );
     }

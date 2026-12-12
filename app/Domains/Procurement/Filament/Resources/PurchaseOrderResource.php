@@ -11,30 +11,40 @@ use App\Domains\Master\Models\User;
 use App\Domains\Procurement\Filament\Resources\Pages\CreatePurchaseOrder;
 use App\Domains\Procurement\Filament\Resources\Pages\EditPurchaseOrder;
 use App\Domains\Procurement\Filament\Resources\Pages\ListPurchaseOrders;
+use App\Domains\Procurement\Filament\Resources\Pages\ViewPurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
+use App\Domains\Procurement\Services\PurchaseOrderService;
 use DomainException;
+use Filament\Actions\Action;
 use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Infolists\Components\RepeatableEntry;
+use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Resource PO material: pesanan Draft tanpa nomor (penerbitan
- * dan nomor adalah Task 4; resource ini sengaja tidak memuat
- * aksi issue/cancel).
+ * Resource PO material: pesanan Draft tanpa nomor, diterbitkan
+ * lewat aksi `issue` (nomor P-12 + snapshot kurs di service) dan
+ * dibatalkan lewat aksi `cancel` pada tabel dan halaman view
+ * (Task 4; keduanya gated status + permission update, service
+ * memeriksa ulang semuanya).
  *
  * Pembuatan berjalan lewat CreatePurchaseOrder yang memanggil
  * PurchaseOrderService::createDraft (proyek mengecualikan
@@ -42,7 +52,9 @@ use Illuminate\Validation\ValidationException;
  * `lines` diteruskan apa adanya); halaman edit hanya untuk
  * Draft dan memanggil updateDraftLines (header terpilih +
  * seluruh baris), menampilkan total turunan `totalAmount()`.
- * Form tidak pernah menulis model langsung.
+ * Halaman view menampilkan infolist header + baris dengan aksi
+ * issue/cancel yang sama. Form tidak pernah menulis model
+ * langsung.
  *
  * Pilihan supplier/material/RabItem/baris MRQ terfilter via
  * closure query terhadap proyek terpilih (baris MRQ hanya yang
@@ -93,7 +105,8 @@ class PurchaseOrderResource extends Resource
             'PROJECT_CLOSED' => 'project_id',
             'SUPPLIER_NOT_USABLE' => 'supplier_id',
             'CONTRACT_OUT_OF_SCOPE' => 'contract_id',
-            'PURCHASE_ORDER_NOT_DRAFT' => 'status',
+            'EXCHANGE_RATE_NOT_FOUND' => 'currency_code',
+            'PURCHASE_ORDER_NOT_DRAFT', 'PURCHASE_ORDER_NOT_CANCELLABLE' => 'status',
             default => 'lines',
         };
 
@@ -102,17 +115,70 @@ class PurchaseOrderResource extends Resource
             'SUPPLIER_NOT_USABLE' => 'Supplier tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
             'CONTRACT_OUT_OF_SCOPE' => 'Kontrak harus milik proyek yang sama dan tidak terarsip.',
             'PURCHASE_ORDER_NOT_DRAFT' => 'Baris hanya dapat diubah selama PO berstatus Draft.',
+            'PURCHASE_ORDER_NOT_CANCELLABLE' => 'PO tidak dapat dibatalkan pada status/tahap ini.',
             'PURCHASE_ORDER_NO_LINES' => 'PO wajib memiliki minimal satu baris material.',
             'MATERIAL_NOT_USABLE' => 'Material tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
             'RAB_ITEM_NOT_USABLE' => 'Item RAB tidak dapat dipakai (terarsip atau berasal dari proyek lain).',
             'PURCHASE_ORDER_LINE_MATERIAL_MISMATCH' => 'Baris MRQ rujukan tidak valid atau materialnya berbeda dari baris PO.',
             'PURCHASE_ORDER_LINE_RAB_MISMATCH' => 'Item RAB baris PO berbeda dari baris MRQ rujukan.',
             'PURCHASE_ORDER_LINE_EXCEEDS_REQUEST_QUANTITY' => 'Jumlah pesanan melampaui kuantitas baris MRQ rujukan.',
+            'PURCHASE_REQUEST_NOT_SUBMITTED' => 'Baris MRQ rujukan sudah tidak Submitted sehingga PO tidak dapat diterbitkan.',
+            'MATERIAL_APPROVAL_REQUIRED' => 'Material kritis wajib memiliki submittal Approved sebelum PO diterbitkan.',
+            'EXCHANGE_RATE_NOT_FOUND' => 'Kurs mata uang PO ke mata uang proyek tidak ditemukan untuk tanggal pesanan.',
         ];
 
         return ValidationException::withMessages([
             $field => [$messages[$e->getMessage()] ?? 'Data PO tidak valid.'],
         ]);
+    }
+
+    /**
+     * Judul notifikasi manusiawi untuk kode exception domain
+     * PurchaseOrderService; kode tak dikenal tampil apa adanya.
+     */
+    public static function domainExceptionTitle(DomainException $e): string
+    {
+        return match ($e->getMessage()) {
+            'PROJECT_CLOSED' => 'Proyek sudah Closed; PO tidak dapat diterbitkan/dibatalkan.',
+            'PURCHASE_ORDER_NOT_DRAFT' => 'PO hanya dapat diterbitkan dari status Draft.',
+            'PURCHASE_ORDER_NOT_CANCELLABLE' => 'PO tidak dapat dibatalkan pada status/tahap ini.',
+            'PURCHASE_ORDER_NO_LINES' => 'PO wajib memiliki minimal satu baris material.',
+            'SUPPLIER_NOT_USABLE' => 'Supplier tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
+            'CONTRACT_OUT_OF_SCOPE' => 'Kontrak harus milik proyek yang sama dan tidak terarsip.',
+            'MATERIAL_NOT_USABLE' => 'Material tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
+            'PURCHASE_REQUEST_NOT_SUBMITTED' => 'Baris MRQ rujukan sudah tidak Submitted sehingga PO tidak dapat diterbitkan.',
+            'MATERIAL_APPROVAL_REQUIRED' => 'Material kritis wajib memiliki submittal Approved sebelum PO diterbitkan.',
+            'EXCHANGE_RATE_NOT_FOUND' => 'Kurs mata uang PO ke mata uang proyek tidak ditemukan untuk tanggal pesanan.',
+            default => $e->getMessage() !== '' ? $e->getMessage() : 'Transisi ditolak oleh service PO.',
+        };
+    }
+
+    /**
+     * Jalankan transisi service (issue/cancel) dan laporkan
+     * hasilnya sebagai notifikasi, mengikuti pola aksi transisi
+     * resource lain. Dipakai aksi tabel dan halaman view.
+     */
+    public static function runTransition(callable $transition, string $successMessage): void
+    {
+        try {
+            $transition();
+            Notification::make()
+                ->title($successMessage)
+                ->success()
+                ->send();
+        } catch (AuthorizationException) {
+            abort(403);
+        } catch (ValidationException) {
+            Notification::make()
+                ->title('Data PO tidak valid.')
+                ->danger()
+                ->send();
+        } catch (DomainException $e) {
+            Notification::make()
+                ->title(static::domainExceptionTitle($e))
+                ->danger()
+                ->send();
+        }
     }
 
     /**
@@ -271,6 +337,85 @@ class PurchaseOrderResource extends Resource
             ]);
     }
 
+    public static function infolist(Schema $schema): Schema
+    {
+        return $schema
+            ->components([
+                TextEntry::make('number')
+                    ->label('Nomor PO')
+                    ->placeholder('Belum terbit'),
+                TextEntry::make('status')
+                    ->label('Status')
+                    ->badge()
+                    ->color(static fn (string $state): string => match ($state) {
+                        PurchaseOrder::STATUS_ISSUED => 'success',
+                        PurchaseOrder::STATUS_COMPLETED => 'warning',
+                        PurchaseOrder::STATUS_CANCELLED => 'danger',
+                        default => 'primary',
+                    }),
+                TextEntry::make('type')
+                    ->label('Tipe')
+                    ->placeholder('-'),
+                TextEntry::make('project.code')
+                    ->label('Proyek')
+                    ->placeholder('-'),
+                TextEntry::make('supplier.name')
+                    ->label('Supplier')
+                    ->placeholder('-'),
+                TextEntry::make('contract.number')
+                    ->label('Kontrak')
+                    ->placeholder('-'),
+                TextEntry::make('company.name')
+                    ->label('Company')
+                    ->placeholder('-'),
+                TextEntry::make('branch.code')
+                    ->label('Branch')
+                    ->placeholder('Level company'),
+                TextEntry::make('currency_code')
+                    ->label('Mata uang')
+                    ->placeholder('-'),
+                TextEntry::make('exchange_rate_to_project')
+                    ->label('Kurs ke proyek')
+                    ->placeholder('-')
+                    ->numeric(6),
+                TextEntry::make('order_date')
+                    ->label('Tanggal pesan')
+                    ->date()
+                    ->placeholder('-'),
+                TextEntry::make('issuer.name')
+                    ->label('Diterbitkan oleh')
+                    ->placeholder('-'),
+                TextEntry::make('issued_at')
+                    ->label('Diterbitkan pada')
+                    ->dateTime()
+                    ->placeholder('-'),
+                TextEntry::make('notes')
+                    ->label('Catatan')
+                    ->placeholder('-')
+                    ->columnSpanFull(),
+                RepeatableEntry::make('lines')
+                    ->label('Baris pesanan')
+                    ->schema([
+                        TextEntry::make('material.code')
+                            ->label('Material')
+                            ->placeholder('-'),
+                        TextEntry::make('rabItem.code')
+                            ->label('Item RAB')
+                            ->placeholder('Umum'),
+                        TextEntry::make('purchaseRequestLine.purchaseRequest.number')
+                            ->label('MRQ rujukan')
+                            ->placeholder('-'),
+                        TextEntry::make('quantity')
+                            ->label('Kuantitas')
+                            ->numeric(4),
+                        TextEntry::make('unit_price')
+                            ->label('Harga satuan')
+                            ->numeric(2),
+                    ])
+                    ->columnSpanFull(),
+            ]);
+    }
+
     public static function table(Table $table): Table
     {
         return $table
@@ -329,6 +474,7 @@ class PurchaseOrderResource extends Resource
                 //
             ])
             ->actions([
+                ViewAction::make(),
                 EditAction::make()
                     ->visible(static function (PurchaseOrder $record): bool {
                         $user = auth()->user();
@@ -336,6 +482,57 @@ class PurchaseOrderResource extends Resource
                         return $record->status === PurchaseOrder::STATUS_DRAFT
                             && $user instanceof User
                             && $user->can('update', $record);
+                    }),
+                Action::make('issue')
+                    ->label('Terbitkan')
+                    ->color('success')
+                    ->requiresConfirmation()
+                    ->visible(static function (PurchaseOrder $record): bool {
+                        $user = auth()->user();
+
+                        return $record->status === PurchaseOrder::STATUS_DRAFT
+                            && $user instanceof User
+                            && $user->can('update', $record);
+                    })
+                    ->action(static function (PurchaseOrder $record): void {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('update', $record)) {
+                            abort(403);
+                        }
+
+                        static::runTransition(
+                            static fn (): PurchaseOrder => app(PurchaseOrderService::class)
+                                ->issue((int) $record->getKey(), $actor),
+                            'PO berhasil diterbitkan.',
+                        );
+                    }),
+                Action::make('cancel')
+                    ->label('Batalkan')
+                    ->color('danger')
+                    ->requiresConfirmation()
+                    ->visible(static function (PurchaseOrder $record): bool {
+                        $user = auth()->user();
+
+                        return in_array($record->status, [
+                            PurchaseOrder::STATUS_DRAFT,
+                            PurchaseOrder::STATUS_ISSUED,
+                        ], true)
+                            && $user instanceof User
+                            && $user->can('update', $record);
+                    })
+                    ->action(static function (PurchaseOrder $record): void {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('update', $record)) {
+                            abort(403);
+                        }
+
+                        static::runTransition(
+                            static fn (): PurchaseOrder => app(PurchaseOrderService::class)
+                                ->cancel((int) $record->getKey(), $actor),
+                            'PO berhasil dibatalkan.',
+                        );
                     }),
             ])
             ->bulkActions([
@@ -366,6 +563,7 @@ class PurchaseOrderResource extends Resource
         return [
             'index' => ListPurchaseOrders::route('/'),
             'create' => CreatePurchaseOrder::route('/create'),
+            'view' => ViewPurchaseOrder::route('/{record}'),
             'edit' => EditPurchaseOrder::route('/{record}/edit'),
         ];
     }
