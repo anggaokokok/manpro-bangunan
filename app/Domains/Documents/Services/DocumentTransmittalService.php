@@ -1,0 +1,573 @@
+<?php
+
+namespace App\Domains\Documents\Services;
+
+use App\Domains\Contract\Models\Project;
+use App\Domains\Documents\Models\DocumentAttachment;
+use App\Domains\Documents\Models\DocumentTransmittal;
+use App\Domains\Documents\Models\DocumentTransmittalLine;
+use App\Domains\Master\Models\User;
+use App\Domains\Platform\Audit\Services\AuditLogger;
+use App\Domains\Platform\Numbering\Services\DocumentNumberService;
+use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
+use App\Domains\Platform\Support\CompanyContext;
+use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Satu-satunya pembuat/pengubah transmittal dan transisi
+ * lifecycle-nya: Draft -> Sent -> Received.
+ *
+ * Transmittal adalah surat pengantar resmi atas kumpulan
+ * attachment EXISTING (baris adalah referensi FK; berkas tidak
+ * disalin/diunggah ulang di sini). Service ini tidak memiliki
+ * approval chain (verifikasi §5.3: transmittal bukan gate
+ * terkunci) dan tidak memanggil ApprovalService.
+ *
+ * Urutan create mengikuti protokol P-12 (pola
+ * ContractService::create): seluruh validasi — proyek ditemukan
+ * & tidak terarsip, aktor se-scope strict, proyek tidak Closed,
+ * pengirim/penerima non-kosong, dan pemeriksaan setiap baris awal
+ * — selesai SEBELUM nomor dialokasikan lewat
+ * DocumentNumberService, dan alokasi itu berjalan sebelum
+ * DB::transaction pembuatan header+baris dibuka. Kegagalan
+ * validasi tidak membakar nomor; nomor yang sudah teralokasi
+ * boleh hangus bila pembuatan sesudahnya gagal.
+ *
+ * Pemeriksaan baris (create & addLine): attachment ditemukan
+ * lewat findOrFail pola existing (ModelNotFoundException,
+ * ruling C-15 — tidak ada kode domain baru untuk kasus itu);
+ * company attachment wajib sama dengan company transmittal
+ * (`TRANSMITTAL_ATTACHMENT_OUT_OF_SCOPE`), attachment berproyek
+ * wajib seproyek dengan transmittal
+ * (`TRANSMITTAL_ATTACHMENT_CROSS_PROJECT`), dan pasangan
+ * (transmittal, attachment) belum ada barisnya
+ * (`TRANSMITTAL_ATTACHMENT_DUPLICATE`). Brief tidak mensyaratkan
+ * status attachment tertentu untuk dikirim, jadi service ini
+ * tidak menambah gerbang status di luar ketiganya. Attachment
+ * tanpa proyek (project_id null) mengikuti bunyi brief: lolos
+ * pemeriksaan proyek.
+ *
+ * Baris hanya dapat ditambah/dihapus selama header Draft
+ * (`TRANSMITTAL_NOT_DRAFT`). removeLine memakai forceDelete
+ * baris line (ruling C-14, preseden
+ * ScheduleService::removeDependency) agar unique
+ * (transmittal_id, attachment_id) tidak tabrakan saat attachment
+ * yang sama ditambahkan ulang sesudah dihapus dari draft yang
+ * sama; header tetap soft-delete. Pembuatan/penghapusan baris
+ * adalah bagian dari pembuatan/pengubahan draft, bukan audit
+ * tersendiri: audit generik baris ditekan di service ini
+ * sehingga satu transisi transmittal tetap satu baris audit.
+ *
+ * send hanya dari Draft dan wajib ≥ 1 baris
+ * (`TRANSMITTAL_NO_LINES`); confirmReceipt hanya dari Sent.
+ * Pelanggaran status transisi memakai
+ * `TRANSMITTAL_INVALID_TRANSITION`. Setiap transisi menulis
+ * tepat satu baris audit manual (event `sent`/`received`,
+ * ruling C-13) dengan audit generik observer ditekan lewat
+ * suppressNextAuditLog() — pola transisi Tahap 1/2. Penerima
+ * konfirmasi adalah aktor terautentikasi yang menekan aksi:
+ * received_at/received_by selalu dari aktor itu, bukan payload
+ * bebas.
+ *
+ * Proyek Closed read-only: assertProjectNotClosed di setiap
+ * titik masuk mutasi (create sebelum alokasi nomor; addLine,
+ * removeLine, send, confirmReceipt sebelum tulis apa pun).
+ * Permission adalah gerbang policy/resource; scope aktor di
+ * sini selalu withinScope strict terhadap proyek/header.
+ */
+class DocumentTransmittalService
+{
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
+
+    public function __construct(
+        private readonly AuditLogger $auditLogger,
+        private readonly CompanyContext $companyContext,
+        private readonly DocumentNumberService $documentNumberService,
+    ) {}
+
+    /**
+     * Buat transmittal Draft untuk proyek, termasuk baris awal
+     * dari `attachment_ids` (list<int>) bila diberikan.
+     *
+     * @param  array<string, mixed>  $data
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek
+     * @throws DomainException PROJECT_CLOSED | TRANSMITTAL_ATTACHMENT_OUT_OF_SCOPE | TRANSMITTAL_ATTACHMENT_CROSS_PROJECT | TRANSMITTAL_ATTACHMENT_DUPLICATE
+     * @throws ModelNotFoundException Bila proyek atau attachment baris awal tidak ada/terarsip
+     * @throws ValidationException Bila field wajib tidak valid
+     */
+    public function create(array $data, User $actor): DocumentTransmittal
+    {
+        $project = $this->resolveProjectForCreate($data, $actor);
+        $this->assertProjectNotClosed($project);
+
+        $partyNames = $this->resolvePartyNames($data);
+        $notes = $this->normalizeNullableText($data['notes'] ?? null);
+
+        $companyId = (int) $project->company_id;
+        $branchId = $project->branch_id !== null ? (int) $project->branch_id : null;
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        // Seluruh pemeriksaan baris awal SEBELUM nomor dialokasikan:
+        // kegagalan validasi tidak membakar nomor (P-12).
+        $attachments = $this->resolveInitialAttachments(
+            $data['attachment_ids'] ?? [],
+            $companyId,
+            (int) $project->id,
+        );
+
+        // Nomor dialokasikan SEBELUM transaksi pembuatan dibuka (P-12).
+        $number = $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            fn (): string => $this->documentNumberService->next(
+                $companyId,
+                $branchId,
+                (string) $project->code,
+                'transmittal',
+            ),
+        );
+
+        $attributes = [
+            'company_id' => $companyId,
+            'branch_id' => $branchId,
+            'project_id' => (int) $project->id,
+            'number' => $number,
+            'sender_name' => $partyNames['sender_name'],
+            'recipient_name' => $partyNames['recipient_name'],
+            'notes' => $notes,
+            'status' => DocumentTransmittal::STATUS_DRAFT,
+        ];
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            static function () use ($attributes, $attachments): DocumentTransmittal {
+                return DB::transaction(static function () use ($attributes, $attachments): DocumentTransmittal {
+                    $transmittal = DocumentTransmittal::create($attributes);
+
+                    foreach ($attachments as $attachment) {
+                        $line = new DocumentTransmittalLine([
+                            'company_id' => (int) $transmittal->company_id,
+                            'branch_id' => $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
+                            'document_transmittal_id' => (int) $transmittal->id,
+                            'document_attachment_id' => (int) $attachment->id,
+                        ]);
+                        // Baris adalah bagian pembuatan transmittal,
+                        // bukan perubahan bisnis tersendiri.
+                        $line->suppressNextAuditLog();
+                        $line->save();
+                    }
+
+                    return $transmittal;
+                });
+            },
+        );
+    }
+
+    /**
+     * Tambah satu baris (referensi attachment existing) pada
+     * transmittal Draft.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict header
+     * @throws DomainException PROJECT_CLOSED | TRANSMITTAL_NOT_DRAFT | TRANSMITTAL_ATTACHMENT_OUT_OF_SCOPE | TRANSMITTAL_ATTACHMENT_CROSS_PROJECT | TRANSMITTAL_ATTACHMENT_DUPLICATE
+     * @throws ModelNotFoundException Bila header atau attachment tidak ada/terarsip
+     */
+    public function addLine(int $transmittalId, int $attachmentId, User $actor, ?string $notes = null): DocumentTransmittalLine
+    {
+        $transmittal = $this->findTransmittal($transmittalId);
+        $this->assertWithinStrictScope($actor, $transmittal);
+        $this->assertProjectNotClosed($this->findProject((int) $transmittal->project_id));
+        $this->assertDraft($transmittal);
+
+        $attachment = $this->findAttachmentForLine($attachmentId);
+        $this->assertAttachmentBelongsToTransmittal(
+            $attachment,
+            (int) $transmittal->company_id,
+            (int) $transmittal->project_id,
+        );
+        $this->assertAttachmentNotAlreadyLined((int) $transmittal->id, $attachmentId);
+
+        $normalizedNotes = $notes !== null && trim($notes) !== '' ? trim($notes) : null;
+
+        return $this->companyContext->runWith(
+            (int) $transmittal->company_id,
+            $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
+            (int) $actor->getAuthIdentifier(),
+            static function () use ($transmittal, $attachmentId, $normalizedNotes): DocumentTransmittalLine {
+                return DB::transaction(static function () use ($transmittal, $attachmentId, $normalizedNotes): DocumentTransmittalLine {
+                    $line = new DocumentTransmittalLine([
+                        'company_id' => (int) $transmittal->company_id,
+                        'branch_id' => $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
+                        'document_transmittal_id' => (int) $transmittal->id,
+                        'document_attachment_id' => $attachmentId,
+                        'notes' => $normalizedNotes,
+                    ]);
+                    $line->suppressNextAuditLog();
+                    $line->save();
+
+                    return $line;
+                });
+            },
+        );
+    }
+
+    /**
+     * Hapus satu baris dari transmittal Draft. Baris dihapus fisik
+     * (forceDelete, ruling C-14) agar attachment yang sama bebas
+     * ditambahkan ulang; attachment induk tidak tersentuh.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict header induk
+     * @throws DomainException PROJECT_CLOSED | TRANSMITTAL_NOT_DRAFT
+     * @throws ModelNotFoundException Bila baris/header tidak ada/terarsip
+     */
+    public function removeLine(int $lineId, User $actor): void
+    {
+        $line = DocumentTransmittalLine::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($lineId);
+        $transmittal = $this->findTransmittal((int) $line->document_transmittal_id);
+
+        $this->assertWithinStrictScope($actor, $transmittal);
+        $this->assertProjectNotClosed($this->findProject((int) $transmittal->project_id));
+        $this->assertDraft($transmittal);
+
+        $this->companyContext->runWith(
+            (int) $transmittal->company_id,
+            $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
+            (int) $actor->getAuthIdentifier(),
+            static function () use ($line): void {
+                DB::transaction(static function () use ($line): void {
+                    $line->suppressNextAuditLog();
+                    $line->forceDelete();
+                });
+            },
+        );
+    }
+
+    /**
+     * Kirim transmittal: Draft -> Sent (+sent_at), tepat satu
+     * baris audit manual event `sent`. Baris membeku sesudah ini.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict header
+     * @throws DomainException PROJECT_CLOSED | TRANSMITTAL_INVALID_TRANSITION | TRANSMITTAL_NO_LINES
+     * @throws ModelNotFoundException Bila header tidak ada/terarsip
+     */
+    public function send(int $transmittalId, User $actor): DocumentTransmittal
+    {
+        $transmittal = $this->findTransmittal($transmittalId);
+        $this->assertWithinStrictScope($actor, $transmittal);
+        $this->assertProjectNotClosed($this->findProject((int) $transmittal->project_id));
+
+        if ($transmittal->status !== DocumentTransmittal::STATUS_DRAFT) {
+            throw new DomainException('TRANSMITTAL_INVALID_TRANSITION');
+        }
+
+        if ($transmittal->lines()->count() < 1) {
+            throw new DomainException('TRANSMITTAL_NO_LINES');
+        }
+
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        return DB::transaction(function () use ($transmittal, $actorId): DocumentTransmittal {
+            $beforeStatus = (string) $transmittal->status;
+
+            $transmittal->status = DocumentTransmittal::STATUS_SENT;
+            $transmittal->sent_at = now();
+            $transmittal->suppressNextAuditLog();
+            $transmittal->save();
+
+            $this->writeAudit($transmittal, 'sent', ['status' => $beforeStatus], [
+                'status' => DocumentTransmittal::STATUS_SENT,
+                'sent_at' => $transmittal->sent_at->format('Y-m-d H:i:s'),
+            ], $actorId);
+
+            return $transmittal;
+        });
+    }
+
+    /**
+     * Konfirmasi penerimaan: Sent -> Received (+received_at,
+     * +received_by aktor penerima), tepat satu baris audit manual
+     * event `received`. Konfirmasi kedua ditolak sebagai transisi
+     * tidak valid.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict header
+     * @throws DomainException PROJECT_CLOSED | TRANSMITTAL_INVALID_TRANSITION
+     * @throws ModelNotFoundException Bila header tidak ada/terarsip
+     */
+    public function confirmReceipt(int $transmittalId, User $actor): DocumentTransmittal
+    {
+        $transmittal = $this->findTransmittal($transmittalId);
+        $this->assertWithinStrictScope($actor, $transmittal);
+        $this->assertProjectNotClosed($this->findProject((int) $transmittal->project_id));
+
+        if ($transmittal->status !== DocumentTransmittal::STATUS_SENT) {
+            throw new DomainException('TRANSMITTAL_INVALID_TRANSITION');
+        }
+
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        return DB::transaction(function () use ($transmittal, $actorId): DocumentTransmittal {
+            $beforeStatus = (string) $transmittal->status;
+
+            $transmittal->status = DocumentTransmittal::STATUS_RECEIVED;
+            $transmittal->received_at = now();
+            $transmittal->received_by = $actorId;
+            $transmittal->suppressNextAuditLog();
+            $transmittal->save();
+
+            $this->writeAudit($transmittal, 'received', ['status' => $beforeStatus], [
+                'status' => DocumentTransmittal::STATUS_RECEIVED,
+                'received_at' => $transmittal->received_at->format('Y-m-d H:i:s'),
+                'received_by' => $actorId,
+            ], $actorId);
+
+            return $transmittal;
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function resolveProjectForCreate(array $data, User $actor): Project
+    {
+        if (! array_key_exists('project_id', $data) || $data['project_id'] === null || $data['project_id'] === '') {
+            throw ValidationException::withMessages([
+                'project_id' => ['Proyek wajib diisi.'],
+            ]);
+        }
+
+        // Lookup tanpa global scope konteks ambient: keputusan scope
+        // diambil withinScope terhadap aktor eksplisit di sini.
+        $project = Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail((int) $data['project_id']);
+
+        $this->assertWithinStrictScope($actor, $project);
+
+        return $project;
+    }
+
+    /**
+     * Nama pengirim/penerima wajib non-kosong setelah trim; kedua
+     * field diperiksa sekaligus agar error form lengkap.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{sender_name: string, recipient_name: string}
+     */
+    private function resolvePartyNames(array $data): array
+    {
+        $senderName = trim((string) ($data['sender_name'] ?? ''));
+        $recipientName = trim((string) ($data['recipient_name'] ?? ''));
+
+        $errors = [];
+
+        if ($senderName === '') {
+            $errors['sender_name'] = ['Pengirim wajib diisi.'];
+        }
+
+        if ($recipientName === '') {
+            $errors['recipient_name'] = ['Penerima wajib diisi.'];
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        return [
+            'sender_name' => $senderName,
+            'recipient_name' => $recipientName,
+        ];
+    }
+
+    /**
+     * Validasi daftar attachment awal create: setiap id ditemukan
+     * (findOrFail, ruling C-15), se-company, tidak lintas proyek,
+     * dan tidak duplikat di dalam daftar itu sendiri.
+     *
+     * @return list<DocumentAttachment>
+     *
+     * @throws DomainException TRANSMITTAL_ATTACHMENT_OUT_OF_SCOPE | TRANSMITTAL_ATTACHMENT_CROSS_PROJECT | TRANSMITTAL_ATTACHMENT_DUPLICATE
+     * @throws ModelNotFoundException Bila attachment tidak ada
+     * @throws ValidationException Bila attachment_ids bukan daftar id numerik
+     */
+    private function resolveInitialAttachments(mixed $rawIds, int $companyId, int $projectId): array
+    {
+        if ($rawIds === null || $rawIds === '') {
+            return [];
+        }
+
+        if (! is_array($rawIds)) {
+            throw ValidationException::withMessages([
+                'attachment_ids' => ['Lampiran awal tidak valid.'],
+            ]);
+        }
+
+        $attachments = [];
+        $seenIds = [];
+
+        foreach (array_values($rawIds) as $rawId) {
+            // Create page meneruskan list<int>; item repeater mentah
+            // (array ber-kunci attachment_id) diterima defensif
+            // dengan makna yang sama.
+            if (is_array($rawId)) {
+                $rawId = $rawId['attachment_id'] ?? $rawId['document_attachment_id'] ?? null;
+            }
+
+            if ($rawId === null || $rawId === '' || ! is_numeric($rawId)) {
+                throw ValidationException::withMessages([
+                    'attachment_ids' => ['Lampiran awal tidak valid.'],
+                ]);
+            }
+
+            $attachmentId = (int) $rawId;
+
+            if (isset($seenIds[$attachmentId])) {
+                throw new DomainException('TRANSMITTAL_ATTACHMENT_DUPLICATE');
+            }
+
+            $seenIds[$attachmentId] = true;
+
+            $attachment = $this->findAttachmentForLine($attachmentId);
+            $this->assertAttachmentBelongsToTransmittal($attachment, $companyId, $projectId);
+
+            $attachments[] = $attachment;
+        }
+
+        return $attachments;
+    }
+
+    private function findAttachmentForLine(int $attachmentId): DocumentAttachment
+    {
+        // Tanpa kode domain baru untuk attachment tak ditemukan:
+        // findOrFail pola existing (ruling C-15).
+        /** @var DocumentAttachment */
+        return DocumentAttachment::query()
+            ->withoutGlobalScopes()
+            ->findOrFail($attachmentId);
+    }
+
+    /**
+     * Pemeriksaan baris yang dipakai create dan addLine: company
+     * attachment wajib sama dengan company transmittal, dan
+     * attachment berproyek wajib seproyek dengan transmittal.
+     * Attachment tanpa proyek lolos pemeriksaan proyek sesuai
+     * bunyi brief.
+     *
+     * @throws DomainException TRANSMITTAL_ATTACHMENT_OUT_OF_SCOPE | TRANSMITTAL_ATTACHMENT_CROSS_PROJECT
+     */
+    private function assertAttachmentBelongsToTransmittal(DocumentAttachment $attachment, int $companyId, int $projectId): void
+    {
+        if ((int) $attachment->company_id !== $companyId) {
+            throw new DomainException('TRANSMITTAL_ATTACHMENT_OUT_OF_SCOPE');
+        }
+
+        if ($attachment->project_id !== null && (int) $attachment->project_id !== $projectId) {
+            throw new DomainException('TRANSMITTAL_ATTACHMENT_CROSS_PROJECT');
+        }
+    }
+
+    /**
+     * @throws DomainException TRANSMITTAL_ATTACHMENT_DUPLICATE
+     */
+    private function assertAttachmentNotAlreadyLined(int $transmittalId, int $attachmentId): void
+    {
+        // withoutGlobalScopes ikut melihat baris terarsip: unique DB
+        // pasangan itu permanen termasuk baris terarsip, jadi baris
+        // terarsip pun tetap menghalangi penambahan ulang sebagai
+        // duplikat (bukan QueryException DB).
+        $exists = DocumentTransmittalLine::query()
+            ->withoutGlobalScopes()
+            ->where('document_transmittal_id', $transmittalId)
+            ->where('document_attachment_id', $attachmentId)
+            ->exists();
+
+        if ($exists) {
+            throw new DomainException('TRANSMITTAL_ATTACHMENT_DUPLICATE');
+        }
+    }
+
+    /**
+     * @throws DomainException TRANSMITTAL_NOT_DRAFT
+     */
+    private function assertDraft(DocumentTransmittal $transmittal): void
+    {
+        if ($transmittal->status !== DocumentTransmittal::STATUS_DRAFT) {
+            throw new DomainException('TRANSMITTAL_NOT_DRAFT');
+        }
+    }
+
+    private function findTransmittal(int $transmittalId): DocumentTransmittal
+    {
+        return DocumentTransmittal::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($transmittalId);
+    }
+
+    private function findProject(int $projectId): Project
+    {
+        // Lookup tanpa global scope konteks ambient: hanya
+        // dibaca statusnya oleh AssertsProjectNotClosed.
+        return Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($projectId);
+    }
+
+    private function assertWithinStrictScope(User $actor, Model $record): void
+    {
+        if (! $this->withinScope($actor, $record)) {
+            throw new AuthorizationException('Aktor berada di luar scope company/branch transmittal.');
+        }
+    }
+
+    private function normalizeNullableText(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $text = trim((string) $value);
+
+        return $text === '' ? null : $text;
+    }
+
+    /**
+     * Tulis satu baris audit domain yang ter-scope company/branch
+     * header dan beraktor $actorId, apa pun CompanyContext
+     * pemanggil saat ini (pola DocumentAttachmentService).
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     */
+    private function writeAudit(DocumentTransmittal $transmittal, string $event, array $before, array $after, int $actorId): void
+    {
+        $this->companyContext->runWith(
+            (int) $transmittal->company_id,
+            $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
+            $actorId,
+            function () use ($transmittal, $event, $before, $after, $actorId): void {
+                $this->auditLogger->log(
+                    $event,
+                    DocumentTransmittal::class,
+                    (int) $transmittal->id,
+                    $before,
+                    $after,
+                    $actorId,
+                );
+            },
+        );
+    }
+}
