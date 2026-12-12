@@ -2,6 +2,9 @@
 
 namespace App\Providers\Filament;
 
+use App\Domains\Master\Filament\Resources\BranchResource;
+use App\Domains\Master\Filament\Resources\CompanyResource;
+use App\Domains\Platform\Http\Middleware\SetCompanyContext;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -31,7 +34,10 @@ class AdminPanelProvider extends PanelProvider
             ->colors([
                 'primary' => Color::Amber,
             ])
-            ->resources([])
+            ->resources([
+                CompanyResource::class,
+                BranchResource::class,
+            ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
                 Dashboard::class,
@@ -54,6 +60,7 @@ class AdminPanelProvider extends PanelProvider
             ])
             ->authMiddleware([
                 Authenticate::class,
+                SetCompanyContext::class,
             ]);
     }
 }
