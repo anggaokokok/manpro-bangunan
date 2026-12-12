@@ -175,12 +175,15 @@ class CpmServiceTest extends TestCase
         $b = $schedule->createTask($project->id, ['code' => 'B', 'name' => 'B', 'planned_start_date' => '2026-01-06', 'planned_end_date' => '2026-01-10'], $actor);
         $schedule->addDependency($b->id, $a->id, 'FS', 0, $actor);
 
-        // updateTask dapat mengubah rab_revision_id sesudah dependensi
-        // dibuat, sehingga edge lama menjadi lintas-revisi (pointer
-        // Task 7): hitung level proyek wajib fail-closed, bukan
-        // diam-diam mengabaikan edge itu.
+        // Keadaan korup historis: edge lama menjadi lintas-revisi
+        // (pointer Task 7). Sejak fix wave final Paket C jalur
+        // service updateTask menolak perubahan revisi yang bentrok
+        // dengan dependensi yang ada, sehingga keadaan korup ini
+        // disimulasikan langsung lewat query builder (setup) —
+        // hitung level proyek wajib tetap fail-closed terhadap
+        // data korup seperti itu, bukan diam-diam mengabaikan edge.
         $schedule->updateTask($a->id, ['rab_revision_id' => $revisionA->id], $actor);
-        $schedule->updateTask($b->id, ['rab_revision_id' => $revisionB->id], $actor);
+        ScheduleTask::query()->whereKey($b->id)->update(['rab_revision_id' => $revisionB->id]);
 
         $this->expectException(\DomainException::class);
         $this->expectExceptionMessage('SCHEDULE_DEPENDENCY_CROSS_REVISION');
