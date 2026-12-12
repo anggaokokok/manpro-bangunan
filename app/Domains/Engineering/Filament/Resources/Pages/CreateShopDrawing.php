@@ -1,0 +1,152 @@
+<?php
+
+namespace App\Domains\Engineering\Filament\Resources\Pages;
+
+use App\Domains\Engineering\Filament\Resources\ShopDrawingResource;
+use App\Domains\Engineering\Services\ShopDrawingService;
+use App\Domains\Master\Models\User;
+use DomainException;
+use Filament\Resources\Pages\CreateRecord;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
+
+class CreateShopDrawing extends CreateRecord
+{
+    protected static string $resource = ShopDrawingResource::class;
+
+    /**
+     * Satu-satunya pembuat shop drawing dari UI: handleRecordCreation
+     * memanggil ShopDrawingService::submitForApproval (storeFile
+     * kanonis -> attach -> submit lampiran -> ApprovalService
+     * subject_key `shop_drawing`); nilai form tidak pernah diisi
+     * langsung ke model dan tidak ada keputusan approval di sini.
+     *
+     * Penanganan state upload mengikuti pola CreateDocumentAttachment
+     * Tahap 1: komponen FileUpload Filament dapat menyerahkan path
+     * string temp di disk s3, sehingga isinya diambil, dibungkus
+     * menjadi UploadedFile sementara, dan diteruskan ke service yang
+     * menulisnya lewat storeFile() sebagai satu-satunya pembuat kunci
+     * kanonis. File temp lokal dan temp s3 dibersihkan di finally —
+     * juga bila service menolak pengajuan (mis. sudah ada yang
+     * Pending), agar penolakan tidak meninggalkan file yatim.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    protected function handleRecordCreation(array $data): Model
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        [$uploadedFile, $localTempPath, $storedTempPath] = $this->resolveUploadedFile($data);
+
+        $originalName = $uploadedFile->getClientOriginalName();
+        $mimeType = $uploadedFile->getMimeType() ?: null;
+        $fileSize = $uploadedFile->getSize() !== false ? (int) $uploadedFile->getSize() : null;
+        $issuer = isset($data['issuer']) && trim((string) $data['issuer']) !== ''
+            ? trim((string) $data['issuer'])
+            : null;
+
+        try {
+            $attachment = app(ShopDrawingService::class)->submitForApproval(
+                (int) $data['rab_item_id'],
+                $uploadedFile,
+                $actor,
+                $issuer,
+            );
+
+            // Metadata tampilan dari upload adalah bagian dari
+            // pembuatan yang sama: diisi saveQuietly agar tidak
+            // menjadi baris audit updated kedua (prinsip satu baris
+            // per perubahan bisnis, pola CreateDocumentAttachment).
+            $metadata = array_filter([
+                'original_name' => $originalName,
+                'mime_type' => $mimeType,
+                'file_size' => $fileSize,
+            ], static fn ($value): bool => $value !== null && $value !== '');
+
+            if ($metadata !== []) {
+                $attachment->forceFill($metadata);
+                $attachment->saveQuietly();
+            }
+
+            return $attachment;
+        } catch (DomainException $e) {
+            throw ShopDrawingResource::mapDomainExceptionToValidation($e);
+        } catch (ModelNotFoundException) {
+            // Item/proyek terarsip atau tidak ada: lookup anti-arsip
+            // service menolak sebelum file disimpan; tampilkan
+            // sebagai error field, bukan 404.
+            throw ValidationException::withMessages([
+                'rab_item_id' => ['Item RAB tidak tersedia untuk pengajuan shop drawing baru.'],
+            ]);
+        } finally {
+            if ($localTempPath !== null && is_file($localTempPath)) {
+                unlink($localTempPath);
+            }
+
+            if ($storedTempPath !== null) {
+                Storage::disk('s3')->delete($storedTempPath);
+            }
+        }
+    }
+
+    /**
+     * Normalisasi state FileUpload menjadi UploadedFile untuk
+     * service. Mengembalikan [file, path temp lokal|null, path temp
+     * s3|null]; pemanggil wajib membersihkan keduanya di finally.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{UploadedFile, ?string, ?string}
+     */
+    private function resolveUploadedFile(array $data): array
+    {
+        $rawFile = $data['file'] ?? null;
+
+        if (is_array($rawFile)) {
+            $rawFile = array_values($rawFile)[0] ?? null;
+        }
+
+        if ($rawFile instanceof UploadedFile) {
+            return [$rawFile, null, null];
+        }
+
+        if (is_string($rawFile) && $rawFile !== '') {
+            $disk = Storage::disk('s3');
+            $contents = $disk->get($rawFile);
+
+            if ($contents === null) {
+                throw ValidationException::withMessages([
+                    'file' => ['File shop drawing wajib diunggah.'],
+                ]);
+            }
+
+            $tempPath = tempnam(sys_get_temp_dir(), 'manpro-shop-drawing-');
+
+            if ($tempPath === false) {
+                throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+            }
+
+            if (file_put_contents($tempPath, $contents) === false) {
+                unlink($tempPath);
+
+                throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+            }
+
+            return [
+                new UploadedFile($tempPath, basename($rawFile), null, 0, true),
+                $tempPath,
+                $rawFile,
+            ];
+        }
+
+        throw ValidationException::withMessages([
+            'file' => ['File shop drawing wajib diunggah.'],
+        ]);
+    }
+}

@@ -3,6 +3,7 @@
 namespace App\Domains\Engineering\Models;
 
 use App\Domains\Contract\Models\Project;
+use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Unit;
@@ -13,6 +14,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -150,5 +152,18 @@ class RabItem extends Model
     public function scheduleAllocations(): HasMany
     {
         return $this->hasMany(ScheduleTaskRabAllocation::class);
+    }
+
+    /**
+     * Lampiran bukti yang menempel pada item ini (termasuk shop
+     * drawing bertipe `shop_drawing` yang diajukan
+     * ShopDrawingService; keputusan statusnya hanya lewat
+     * ApprovalService).
+     *
+     * @return MorphMany<DocumentAttachment, $this>
+     */
+    public function documentAttachments(): MorphMany
+    {
+        return $this->morphMany(DocumentAttachment::class, 'attachable');
     }
 }
