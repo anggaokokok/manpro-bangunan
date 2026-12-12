@@ -102,6 +102,10 @@ class PermissionCatalog
             'engineering.schedule-dependencies.create',
             'engineering.schedule-dependencies.update',
             'engineering.schedule-dependencies.delete',
+            'engineering.schedule-allocations.view',
+            'engineering.schedule-allocations.create',
+            'engineering.schedule-allocations.update',
+            'engineering.schedule-allocations.delete',
         ];
     }
 }

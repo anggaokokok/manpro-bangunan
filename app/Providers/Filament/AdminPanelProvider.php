@@ -12,6 +12,7 @@ use App\Domains\Engineering\Filament\Resources\RabItemResource;
 use App\Domains\Engineering\Filament\Resources\RabRevisionResource;
 use App\Domains\Engineering\Filament\Resources\ScheduleMilestoneResource;
 use App\Domains\Engineering\Filament\Resources\ScheduleTaskDependencyResource;
+use App\Domains\Engineering\Filament\Resources\ScheduleTaskRabAllocationResource;
 use App\Domains\Engineering\Filament\Resources\ScheduleTaskResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
@@ -95,6 +96,7 @@ class AdminPanelProvider extends PanelProvider
                 ScheduleTaskResource::class,
                 ScheduleMilestoneResource::class,
                 ScheduleTaskDependencyResource::class,
+                ScheduleTaskRabAllocationResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
