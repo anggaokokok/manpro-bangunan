@@ -362,6 +362,64 @@ class RabRevisionTest extends TestCase
         ], $outsider);
     }
 
+    public function test_recalculate_weights_by_outsider_company_actor_is_rejected_and_weights_unchanged(): void
+    {
+        $company = Company::factory()->create();
+        $unit = Unit::factory()->create(['company_id' => $company->id]);
+        $project = Project::factory()->create(['company_id' => $company->id, 'currency_code' => 'IDR']);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $outsider = User::factory()->create(['company_id' => Company::factory()->create()->id]);
+        $service = app(RabRevisionService::class);
+        $revision = $service->createDraft($project->id, 'RAB recalc scope', $actor);
+        $a = $service->addItem($revision->id, [
+            'code' => 'A', 'name' => 'Item A', 'unit_id' => $unit->id,
+            'volume' => '6.0000', 'unit_price' => '100000.00', 'currency_code' => 'IDR',
+        ], $actor);
+        $b = $service->addItem($revision->id, [
+            'code' => 'B', 'name' => 'Item B', 'unit_id' => $unit->id,
+            'volume' => '4.0000', 'unit_price' => '100000.00', 'currency_code' => 'IDR',
+        ], $actor);
+
+        // Rusak bobot tersimpan lewat query builder (setup): bila
+        // recalc outsider sempat menulis, nilai ini akan berubah.
+        RabItem::query()->whereKey($a->id)->update(['weight_percent' => '11.0000']);
+
+        try {
+            $service->recalculateWeights($revision->id, $outsider);
+            $this->fail('Recalculate oleh aktor lintas-company harus ditolak.');
+        } catch (AuthorizationException) {
+            $this->assertSame('11.0000', bcadd($a->fresh()->weight_percent, '0', 4));
+            $this->assertSame('40.0000', bcadd($b->fresh()->weight_percent, '0', 4));
+        }
+    }
+
+    public function test_recalculate_weights_by_in_scope_actor_recomputes_stored_weights(): void
+    {
+        $company = Company::factory()->create();
+        $unit = Unit::factory()->create(['company_id' => $company->id]);
+        $project = Project::factory()->create(['company_id' => $company->id, 'currency_code' => 'IDR']);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $service = app(RabRevisionService::class);
+        $revision = $service->createDraft($project->id, 'RAB recalc aktor', $actor);
+        $a = $service->addItem($revision->id, [
+            'code' => 'A', 'name' => 'Item A', 'unit_id' => $unit->id,
+            'volume' => '6.0000', 'unit_price' => '100000.00', 'currency_code' => 'IDR',
+        ], $actor);
+        $b = $service->addItem($revision->id, [
+            'code' => 'B', 'name' => 'Item B', 'unit_id' => $unit->id,
+            'volume' => '4.0000', 'unit_price' => '100000.00', 'currency_code' => 'IDR',
+        ], $actor);
+
+        RabItem::query()->whereKey($a->id)->update(['weight_percent' => '11.0000']);
+        RabItem::query()->whereKey($b->id)->update(['weight_percent' => '22.0000']);
+
+        $recalculated = $service->recalculateWeights($revision->id, $actor);
+
+        $this->assertSame($revision->id, $recalculated->id);
+        $this->assertSame('60.0000', bcadd($a->fresh()->weight_percent, '0', 4));
+        $this->assertSame('40.0000', bcadd($b->fresh()->weight_percent, '0', 4));
+    }
+
     public function test_filament_create_rab_revision_submit_persists_draft_number_one(): void
     {
         $this->seed(RolesPermissionsSeeder::class);

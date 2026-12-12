@@ -316,22 +316,26 @@ class RabRevisionService
     /**
      * Hitung ulang bobot tersimpan seluruh item revisi Draft.
      *
-     * Signature terkunci tanpa parameter aktor (Interfaces): method
-     * ini adalah mekanisme internal mutasi item yang sudah
-     * memeriksa scope strict pemanggilnya (add/update/remove/
-     * copyDraftFrom) — pemanggil langsung wajib sudah berwenang
-     * atas revisi tersebut. Revisi non-Draft (beku) tidak dapat
-     * dihitung ulang bobotnya lewat jalur ini.
+     * Method ini MEMUTASI weight_percent, sehingga mengikuti
+     * ruling C-06 (pengecualian tanpa aktor hanya untuk
+     * perhitungan read-only murni) wajib menerima aktor eksplisit
+     * dan memeriksa scope strict terhadap revisi, sama seperti
+     * method mutasi lain di service ini. Jalur internal
+     * add/update/remove/copyDraftFrom memanggil recalc privat
+     * setelah guard mereka sendiri dalam transaksi yang sama.
+     * Revisi non-Draft (beku) tidak dapat dihitung ulang bobotnya
+     * lewat jalur ini.
      *
+     * @throws AuthorizationException Bila aktor di luar scope strict revisi
      * @throws DomainException RAB_REVISION_NOT_DRAFT
      */
-    public function recalculateWeights(int $revisionId): RabRevision
+    public function recalculateWeights(int $revisionId, User $actor): RabRevision
     {
         $revision = $this->findRevision($revisionId);
+        $this->assertWithinStrictScope($actor, $revision);
         $this->assertDraft($revision);
 
-        $contextUser = $this->companyContext->user();
-        $actorId = $contextUser !== null ? (int) $contextUser->getAuthIdentifier() : null;
+        $actorId = (int) $actor->getAuthIdentifier();
 
         return $this->companyContext->runWith(
             (int) $revision->company_id,
