@@ -19,7 +19,7 @@ class AuditableObserver
             $model->getMorphClass(),
             (int) $model->getKey(),
             null,
-            $model->getAttributes(),
+            $this->withoutHiddenAttributes($model, $model->getAttributes()),
             $this->actorId(),
         );
     }
@@ -39,7 +39,7 @@ class AuditableObserver
             return;
         }
 
-        $changes = $model->getChanges();
+        $changes = $this->withoutHiddenAttributes($model, $model->getChanges());
 
         if ($changes === []) {
             return;
@@ -67,7 +67,7 @@ class AuditableObserver
             'deleted',
             $model->getMorphClass(),
             (int) $model->getKey(),
-            $model->getAttributes(),
+            $this->withoutHiddenAttributes($model, $model->getAttributes()),
             null,
             $this->actorId(),
         );
@@ -94,5 +94,18 @@ class AuditableObserver
     private function isSoftDeleted(Model $model): bool
     {
         return method_exists($model, 'trashed') && $model->trashed();
+    }
+
+    /**
+     * Payload audit tidak boleh memuat atribut $hidden model subjek
+     * (kredensial); penyaringan sentral di titik generate payload ini
+     * berlaku untuk created/updated/deleted semua model beraudit.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @return array<string, mixed>
+     */
+    private function withoutHiddenAttributes(Model $model, array $attributes): array
+    {
+        return array_diff_key($attributes, array_flip($model->getHidden()));
     }
 }

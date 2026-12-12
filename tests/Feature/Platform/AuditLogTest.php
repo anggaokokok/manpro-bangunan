@@ -10,12 +10,27 @@ use App\Domains\Platform\Audit\Models\AuditLog;
 use App\Domains\Platform\Audit\Policies\AuditLogPolicy;
 use App\Domains\Platform\Audit\Services\AuditLogger;
 use Database\Seeders\RolesPermissionsSeeder;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Schema;
+use Tests\Fixtures\AuditableSecretStub;
 use Tests\TestCase;
 
 class AuditLogTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Schema::create('auditable_secret_stubs', function (Blueprint $table): void {
+            $table->id();
+            $table->string('name');
+            $table->string('secret');
+            $table->timestamps();
+        });
+    }
 
     public function test_create_and_update_write_full_before_after_trail(): void
     {
@@ -212,5 +227,188 @@ class AuditLogTest extends TestCase
         $other = User::factory()->create();
 
         $this->actingAs($other)->get('/admin/audit-logs')->assertForbidden();
+    }
+
+    public function test_audit_payload_excludes_hidden_attributes(): void
+    {
+        $actor = User::factory()->create();
+        $this->useCompanyContext($actor);
+
+        $stub = AuditableSecretStub::create([
+            'name' => 'Lama',
+            'secret' => 'kredensial-lama',
+        ]);
+        $stub->update([
+            'name' => 'Baru',
+            'secret' => 'kredensial-baru',
+        ]);
+
+        $created = AuditLog::query()
+            ->where('auditable_type', AuditableSecretStub::class)
+            ->where('auditable_id', $stub->id)
+            ->where('event', 'created')
+            ->firstOrFail();
+
+        $this->assertSame('Lama', $created->after['name']);
+        $this->assertArrayNotHasKey('secret', $created->after);
+
+        $updated = AuditLog::query()
+            ->where('auditable_type', AuditableSecretStub::class)
+            ->where('auditable_id', $stub->id)
+            ->where('event', 'updated')
+            ->firstOrFail();
+
+        $this->assertSame('Lama', $updated->before['name']);
+        $this->assertSame('Baru', $updated->after['name']);
+        $this->assertArrayNotHasKey('secret', $updated->before);
+        $this->assertArrayNotHasKey('secret', $updated->after);
+
+        $stub->delete();
+
+        $deleted = AuditLog::query()
+            ->where('auditable_type', AuditableSecretStub::class)
+            ->where('auditable_id', $stub->id)
+            ->where('event', 'deleted')
+            ->firstOrFail();
+
+        $this->assertSame('Baru', $deleted->before['name']);
+        $this->assertArrayNotHasKey('secret', $deleted->before);
+    }
+
+    public function test_bound_company_user_cannot_view_other_company_audit_records(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $companyA = Company::factory()->create();
+        $companyB = Company::factory()->create();
+        $branchA1 = Branch::factory()->create(['company_id' => $companyA->id]);
+        $branchA2 = Branch::factory()->create(['company_id' => $companyA->id]);
+        $branchB = Branch::factory()->create(['company_id' => $companyB->id]);
+
+        $makeLog = static function (?int $companyId, ?int $branchId): AuditLog {
+            return AuditLog::query()->create([
+                'company_id' => $companyId,
+                'branch_id' => $branchId,
+                'auditable_type' => Company::class,
+                'auditable_id' => 1,
+                'event' => 'created',
+                'before' => null,
+                'after' => ['name' => 'X'],
+                'actor_id' => null,
+                'context' => null,
+            ]);
+        };
+
+        $ownBranch = $makeLog($companyA->id, $branchA1->id);
+        $ownCompanyOtherBranch = $makeLog($companyA->id, $branchA2->id);
+        $ownCompanyNoBranch = $makeLog($companyA->id, null);
+        $otherCompany = $makeLog($companyB->id, $branchB->id);
+        $noCompany = $makeLog(null, null);
+
+        $direksiA = User::factory()->create([
+            'company_id' => $companyA->id,
+            'branch_id' => $branchA1->id,
+        ]);
+        $direksiA->assignRole('Direksi');
+        $this->assertTrue($direksiA->hasPermissionTo('platform.audit.view'));
+
+        $this->assertTrue($direksiA->can('view', $ownBranch));
+        $this->assertTrue($direksiA->can('view', $ownCompanyNoBranch));
+        $this->assertFalse($direksiA->can('view', $ownCompanyOtherBranch));
+        $this->assertFalse($direksiA->can('view', $otherCompany));
+        $this->assertFalse($direksiA->can('view', $noCompany));
+
+        $direksiACompanyWide = User::factory()->create([
+            'company_id' => $companyA->id,
+            'branch_id' => null,
+        ]);
+        $direksiACompanyWide->assignRole('Direksi');
+
+        $this->assertTrue($direksiACompanyWide->can('view', $ownCompanyOtherBranch));
+        $this->assertFalse($direksiACompanyWide->can('view', $otherCompany));
+        $this->assertFalse($direksiACompanyWide->can('view', $noCompany));
+
+        // Aktor platform tanpa peran Direksi: isolasi membuktikan predikat
+        // policy itu sendiri (Gate::before hanya meloloskan Direksi platform).
+        $platformViewer = User::factory()->create([
+            'company_id' => null,
+            'branch_id' => null,
+        ]);
+        $platformViewer->givePermissionTo('platform.audit.view');
+
+        $this->assertTrue($platformViewer->can('view', $ownBranch));
+        $this->assertTrue($platformViewer->can('view', $otherCompany));
+        $this->assertTrue($platformViewer->can('view', $noCompany));
+    }
+
+    public function test_audit_log_resource_list_is_scoped_to_actor_company_and_branch(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $companyA = Company::factory()->create();
+        $companyB = Company::factory()->create();
+        $branchA1 = Branch::factory()->create(['company_id' => $companyA->id]);
+        $branchA2 = Branch::factory()->create(['company_id' => $companyA->id]);
+        $branchB = Branch::factory()->create(['company_id' => $companyB->id]);
+
+        $makeLog = static function (?int $companyId, ?int $branchId): AuditLog {
+            return AuditLog::query()->create([
+                'company_id' => $companyId,
+                'branch_id' => $branchId,
+                'auditable_type' => Company::class,
+                'auditable_id' => 1,
+                'event' => 'created',
+                'before' => null,
+                'after' => ['name' => 'X'],
+                'actor_id' => null,
+                'context' => null,
+            ]);
+        };
+
+        $ownBranch = $makeLog($companyA->id, $branchA1->id);
+        $ownCompanyNoBranch = $makeLog($companyA->id, null);
+        $makeLog($companyA->id, $branchA2->id);
+        $otherCompany = $makeLog($companyB->id, $branchB->id);
+        $makeLog(null, null);
+
+        $direksiA = User::factory()->create([
+            'company_id' => $companyA->id,
+            'branch_id' => $branchA1->id,
+        ]);
+        $direksiA->assignRole('Direksi');
+
+        // Dibuat sebelum actingAs mana pun: CompanyContext dari request
+        // HTTP sebelumnya akan mengisi company_id viewer platform lewat
+        // hook HasCompanyBranch bila dibuat setelah actingAs direksiA.
+        $platformViewer = User::factory()->create([
+            'company_id' => null,
+            'branch_id' => null,
+        ]);
+        $platformViewer->givePermissionTo('platform.audit.view');
+
+        $this->actingAs($direksiA);
+
+        $scopedIds = AuditLogResource::getEloquentQuery()->pluck('id')->all();
+
+        $this->assertEqualsCanonicalizing(
+            [$ownBranch->id, $ownCompanyNoBranch->id],
+            $scopedIds,
+        );
+
+        $this->actingAs($direksiA)->get('/admin/audit-logs')->assertOk();
+        $this->actingAs($direksiA)->get('/admin/audit-logs/'.$ownBranch->id)->assertOk();
+
+        // Halaman View menyelesaikan record lewat getEloquentQuery yang
+        // ter-scope, sehingga record lintas-company tidak ditemukan (404);
+        // penolakan pada level policy dibuktikan terpisah oleh
+        // test_bound_company_user_cannot_view_other_company_audit_records.
+        $this->actingAs($direksiA)->get('/admin/audit-logs/'.$otherCompany->id)->assertNotFound();
+
+        $this->actingAs($platformViewer);
+
+        $platformIds = AuditLogResource::getEloquentQuery()->pluck('id')->all();
+
+        $this->assertContains($ownBranch->id, $platformIds);
+        $this->assertContains($otherCompany->id, $platformIds);
     }
 }

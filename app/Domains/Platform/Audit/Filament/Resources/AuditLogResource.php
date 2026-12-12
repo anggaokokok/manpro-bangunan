@@ -2,6 +2,7 @@
 
 namespace App\Domains\Platform\Audit\Filament\Resources;
 
+use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Filament\Resources\Pages\ListAuditLogs;
 use App\Domains\Platform\Audit\Filament\Resources\Pages\ViewAuditLog;
 use App\Domains\Platform\Audit\Models\AuditLog;
@@ -13,6 +14,7 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -24,6 +26,33 @@ use Illuminate\Database\Eloquent\Model;
 class AuditLogResource extends Resource
 {
     protected static ?string $model = AuditLog::class;
+
+    /**
+     * Daftar mengikuti predikat scope yang sama dengan AuditLogPolicy::view:
+     * aktor terikat hanya melihat baris company-nya (branch_id null selalu
+     * terlihat; branch terikat lain hanya branch yang sama), baris
+     * company_id null hanya untuk aktor platform.
+     */
+    public static function getEloquentQuery(): Builder
+    {
+        $query = parent::getEloquentQuery();
+        $actor = auth()->user();
+
+        if ($actor instanceof User && $actor->company_id !== null) {
+            $query->where('company_id', (int) $actor->company_id);
+
+            if ($actor->branch_id !== null) {
+                $branchId = (int) $actor->branch_id;
+
+                $query->where(static function (Builder $query) use ($branchId): void {
+                    $query->whereNull('branch_id')
+                        ->orWhere('branch_id', $branchId);
+                });
+            }
+        }
+
+        return $query;
+    }
 
     public static function form(Schema $schema): Schema
     {
