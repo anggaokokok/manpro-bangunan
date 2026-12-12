@@ -1,0 +1,341 @@
+<?php
+
+namespace App\Domains\Documents\Services;
+
+use App\Domains\Documents\Exceptions\InvalidDocumentAttachmentStatusException;
+use App\Domains\Documents\Models\DocumentAttachment;
+use App\Domains\Platform\Audit\Services\AuditLogger;
+use App\Domains\Platform\Numbering\Services\DocumentNumberService;
+use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Platform\Support\MissingCompanyContextException;
+use DomainException;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Satu-satunya pintu pembuatan dan transisi status lampiran bukti.
+ *
+ * Prinsip satu baris audit per perubahan bisnis: setiap transisi domain
+ * menekan baris generik observer dengan suppressNextAuditLog() pada
+ * instance yang sama lalu menulis tepat satu baris audit ber-event
+ * domain (submitted/approved/rejected/superseded) lewat writeAudit().
+ *
+ * Baris audit manual mengikuti pointer Task 4: kolom company_id/
+ * branch_id audit diambil dari subjek attachment (bukan dari konteks
+ * pemanggil yang bisa kosong atau milik company lain) dengan membungkus
+ * log di CompanyContext::runWith(company/branch subjek, aktor) — pola
+ * yang sama dengan audit number_allocated Task 5 dan period_locked
+ * Task 6. Visibilitas baris itu kemudian dinilai AuditLogPolicy terhadap
+ * kolom scope tersebut, sama seperti visibilitas attachment-nya dinilai
+ * DocumentAttachmentPolicy.
+ *
+ * Batas Task 7 (P-17): markApproved()/reject() saat ini juga dipanggil
+ * aksi langsung Filament; Task 8 menghapus jalur itu — setelah Task 8
+ * markApproved hanya boleh lewat ApprovalService::submit().
+ */
+class DocumentAttachmentService
+{
+    public function __construct(
+        private readonly DocumentNumberService $documentNumberService,
+        private readonly AuditLogger $auditLogger,
+        private readonly CompanyContext $companyContext,
+    ) {}
+
+    /**
+     * Tulis file asli apa adanya ke disk s3 pada kunci
+     * documents/{companyId}/{YYYY}/{MM}/{uuid}.{ext}; tanpa kompresi
+     * pada Tahap 1.
+     *
+     * @throws DomainException ATTACHMENT_FILE_STORE_FAILED bila disk menolak penulisan
+     */
+    public function storeFile(UploadedFile $file, int $companyId): string
+    {
+        $extension = strtolower($file->getClientOriginalExtension());
+        $fileName = (string) Str::uuid().($extension !== '' ? '.'.$extension : '');
+        $directory = 'documents/'.$companyId.'/'.now()->format('Y/m');
+
+        $path = Storage::disk('s3')->putFileAs($directory, $file, $fileName);
+
+        if ($path === false) {
+            throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+        }
+
+        return $path;
+    }
+
+    /**
+     * Buat lampiran Draft revisi berikutnya untuk pasangan
+     * (attachable, type) dengan nomor register dari DocumentNumberService.
+     *
+     * Validasi type dan konteks company berjalan sebelum alokasi nomor,
+     * sehingga nomor hanya terbakar bila kegagalan terjadi sesudah
+     * alokasi (protokol Task 5/P-12). Tidak ada transaksi luar yang
+     * dibuka di sini: alokasi next() commit mandiri, lalu baris dibuat;
+     * pemanggil yang membuka transaksi dokumen sendiri bertanggung
+     * jawab menempatkan attach() di luar/sebelum transaksi itu.
+     *
+     * @throws ValidationException Bila $type di luar DocumentAttachment::TYPES
+     * @throws MissingCompanyContextException Bila CompanyContext tidak memiliki company
+     * @throws \InvalidArgumentException Bila branch tidak ditemukan pada company konteks (dari penomoran)
+     */
+    public function attach(string $attachableType, int $attachableId, string $type, string $filePath,
+        int $uploadedBy, ?string $issuer = null, ?string $projectCode = null,
+        ?int $branchId = null, ?int $projectId = null): DocumentAttachment
+    {
+        if (! in_array($type, DocumentAttachment::TYPES, true)) {
+            throw ValidationException::withMessages([
+                'type' => ['Jenis lampiran tidak valid. Pilihan: '.implode(', ', DocumentAttachment::TYPES).'.'],
+            ]);
+        }
+
+        $companyId = $this->companyContext->companyId();
+
+        if ($companyId === null) {
+            throw new MissingCompanyContextException;
+        }
+
+        $resolvedBranchId = $branchId ?? $this->companyContext->branchId();
+
+        $registerNumber = $this->documentNumberService->next($companyId, $resolvedBranchId, $projectCode, 'attachment');
+
+        $revisionNumber = (int) (DocumentAttachment::query()
+            ->where('attachable_type', $attachableType)
+            ->where('attachable_id', $attachableId)
+            ->where('type', $type)
+            ->max('revision_number') ?? 0) + 1;
+
+        // Baris audit `created` generik mengikuti scope subjek: konteks
+        // dibungkus runWith(company/branch hasil resolusi, pengunggah)
+        // sesaat agar kolom audit tidak tertukar dengan konteks pemanggil
+        // bila branchId eksplisit berbeda dari branch konteks.
+        return $this->companyContext->runWith(
+            $companyId,
+            $resolvedBranchId,
+            $uploadedBy,
+            fn (): DocumentAttachment => DocumentAttachment::query()->create([
+                'company_id' => $companyId,
+                'branch_id' => $resolvedBranchId,
+                'project_id' => $projectId,
+                'attachable_type' => $attachableType,
+                'attachable_id' => $attachableId,
+                'type' => $type,
+                'file_path' => $filePath,
+                'issuer' => $issuer,
+                'uploaded_by' => $uploadedBy,
+                'revision_number' => $revisionNumber,
+                'status' => DocumentAttachment::STATUS_DRAFT,
+                'register_number' => $registerNumber,
+            ]),
+        );
+    }
+
+    /**
+     * Draft -> Submitted (+submitted_at), audit `submitted`.
+     *
+     * @throws DomainException ATTACHMENT_NOT_DRAFT bila status bukan Draft
+     */
+    public function submit(int $attachmentId, int $actorId): DocumentAttachment
+    {
+        return DB::transaction(function () use ($attachmentId, $actorId): DocumentAttachment {
+            $attachment = $this->lockAttachment($attachmentId);
+
+            if ($attachment->status !== DocumentAttachment::STATUS_DRAFT) {
+                throw new DomainException('ATTACHMENT_NOT_DRAFT');
+            }
+
+            $beforeStatus = (string) $attachment->status;
+            $attachment->status = DocumentAttachment::STATUS_SUBMITTED;
+            $attachment->submitted_at = now();
+            $attachment->suppressNextAuditLog();
+            $attachment->save();
+
+            $this->writeAudit($attachment, 'submitted', ['status' => $beforeStatus], [
+                'status' => DocumentAttachment::STATUS_SUBMITTED,
+                'submitted_at' => $attachment->submitted_at->format('Y-m-d H:i:s'),
+            ], $actorId);
+
+            return $attachment;
+        });
+    }
+
+    /**
+     * Submitted -> Approved (+approved_by, +approved_at), audit `approved`.
+     * Dipanggil ApprovalService saat approval selesai (Task 8); pada
+     * Task 7 resource Filament juga memanggilnya langsung (sementara,
+     * lihat batas P-17 pada docblock class).
+     *
+     * @throws InvalidDocumentAttachmentStatusException ATTACHMENT_NOT_APPROVABLE bila status bukan Submitted
+     */
+    public function markApproved(int $attachmentId, int $actorId): DocumentAttachment
+    {
+        return DB::transaction(function () use ($attachmentId, $actorId): DocumentAttachment {
+            $attachment = $this->lockAttachment($attachmentId);
+
+            if ($attachment->status !== DocumentAttachment::STATUS_SUBMITTED) {
+                throw InvalidDocumentAttachmentStatusException::notApprovable();
+            }
+
+            $beforeStatus = (string) $attachment->status;
+            $attachment->status = DocumentAttachment::STATUS_APPROVED;
+            $attachment->approved_by = $actorId;
+            $attachment->approved_at = now();
+            $attachment->suppressNextAuditLog();
+            $attachment->save();
+
+            $this->writeAudit($attachment, 'approved', ['status' => $beforeStatus], [
+                'status' => DocumentAttachment::STATUS_APPROVED,
+                'approved_by' => $actorId,
+                'approved_at' => $attachment->approved_at->format('Y-m-d H:i:s'),
+            ], $actorId);
+
+            return $attachment;
+        });
+    }
+
+    /**
+     * Submitted -> Rejected (+rejection_reason wajib), audit `rejected`.
+     *
+     * @throws ValidationException Bila alasan kosong/whitespace
+     * @throws InvalidDocumentAttachmentStatusException ATTACHMENT_NOT_REJECTABLE bila status bukan Submitted
+     */
+    public function reject(int $attachmentId, int $actorId, string $reason): DocumentAttachment
+    {
+        if (trim($reason) === '') {
+            throw ValidationException::withMessages([
+                'rejection_reason' => ['Alasan penolakan wajib diisi.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($attachmentId, $actorId, $reason): DocumentAttachment {
+            $attachment = $this->lockAttachment($attachmentId);
+
+            if ($attachment->status !== DocumentAttachment::STATUS_SUBMITTED) {
+                throw InvalidDocumentAttachmentStatusException::notRejectable();
+            }
+
+            $beforeStatus = (string) $attachment->status;
+            $attachment->status = DocumentAttachment::STATUS_REJECTED;
+            $attachment->rejection_reason = trim($reason);
+            $attachment->suppressNextAuditLog();
+            $attachment->save();
+
+            $this->writeAudit($attachment, 'rejected', ['status' => $beforeStatus], [
+                'status' => DocumentAttachment::STATUS_REJECTED,
+                'rejection_reason' => $attachment->rejection_reason,
+            ], $actorId);
+
+            return $attachment;
+        });
+    }
+
+    /**
+     * Tautkan lampiran baru sebagai pengganti lampiran lama: lama harus
+     * Submitted/Approved, baru harus attachable + type yang sama. Efek:
+     * lama -> Superseded, baru.supersedes_id = id lama, tepat satu baris
+     * audit `superseded` pada lampiran lama (konteks membawa id lampiran
+     * baru); perubahan penautan pada lampiran baru tidak ditulis sebagai
+     * baris generik kedua. Mengembalikan lampiran baru.
+     *
+     * @throws DomainException ATTACHMENT_NOT_SUPERSEDABLE bila status lama tidak dapat digantikan; ATTACHMENT_MISMATCH bila pasangan/type berbeda atau id sama
+     */
+    public function supersede(int $oldAttachmentId, int $newAttachmentId, int $actorId): DocumentAttachment
+    {
+        return DB::transaction(function () use ($oldAttachmentId, $newAttachmentId, $actorId): DocumentAttachment {
+            if ($oldAttachmentId === $newAttachmentId) {
+                throw new DomainException('ATTACHMENT_MISMATCH');
+            }
+
+            $old = $this->lockAttachment($oldAttachmentId);
+            $new = $this->lockAttachment($newAttachmentId);
+
+            if (! in_array($old->status, [DocumentAttachment::STATUS_SUBMITTED, DocumentAttachment::STATUS_APPROVED], true)) {
+                throw new DomainException('ATTACHMENT_NOT_SUPERSEDABLE');
+            }
+
+            if ($new->attachable_type !== $old->attachable_type
+                || (int) $new->attachable_id !== (int) $old->attachable_id
+                || $new->type !== $old->type) {
+                throw new DomainException('ATTACHMENT_MISMATCH');
+            }
+
+            $beforeStatus = (string) $old->status;
+            $old->status = DocumentAttachment::STATUS_SUPERSEDED;
+            $old->suppressNextAuditLog();
+            $old->save();
+
+            $new->supersedes_id = $old->id;
+            $new->suppressNextAuditLog();
+            $new->save();
+
+            $this->writeAudit($old, 'superseded', ['status' => $beforeStatus], [
+                'status' => DocumentAttachment::STATUS_SUPERSEDED,
+            ], $actorId, ['superseded_by_attachment_id' => (int) $new->id]);
+
+            return $new;
+        });
+    }
+
+    /**
+     * Benar hanya untuk status Submitted/Approved; Draft/Rejected/
+     * Superseded selalu false (spec §5.5, §7.2).
+     */
+    public function satisfiesGate(DocumentAttachment $attachment): bool
+    {
+        return in_array($attachment->status, DocumentAttachment::GATE_STATUSES, true);
+    }
+
+    /**
+     * Benar bila ada lampiran Submitted/Approved untuk pasangan
+     * (attachable, type) persis. Signature ini yang akan dikonsumsi gate
+     * progres/opname Tahap 5 tanpa perubahan.
+     */
+    public function usableForGate(string $attachableType, int $attachableId, string $type): bool
+    {
+        return DocumentAttachment::query()
+            ->where('attachable_type', $attachableType)
+            ->where('attachable_id', $attachableId)
+            ->where('type', $type)
+            ->whereIn('status', DocumentAttachment::GATE_STATUSES)
+            ->exists();
+    }
+
+    /**
+     * Ambil satu lampiran terkunci untuk transisi konkuren-aman.
+     */
+    private function lockAttachment(int $attachmentId): DocumentAttachment
+    {
+        /** @var DocumentAttachment */
+        return DocumentAttachment::query()->lockForUpdate()->findOrFail($attachmentId);
+    }
+
+    /**
+     * Tulis satu baris audit domain yang ter-scope company/branch subjek
+     * dan beraktor $actorId, apa pun CompanyContext pemanggil saat ini.
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     * @param  array<string, mixed>  $context
+     */
+    private function writeAudit(DocumentAttachment $attachment, string $event, array $before, array $after, int $actorId, array $context = []): void
+    {
+        $this->companyContext->runWith(
+            (int) $attachment->company_id,
+            $attachment->branch_id !== null ? (int) $attachment->branch_id : null,
+            $actorId,
+            function () use ($attachment, $event, $before, $after, $actorId, $context): void {
+                $this->auditLogger->log(
+                    $event,
+                    DocumentAttachment::class,
+                    (int) $attachment->id,
+                    $before,
+                    $after,
+                    $actorId,
+                    $context !== [] ? $context : null,
+                );
+            },
+        );
+    }
+}

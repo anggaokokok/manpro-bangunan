@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Domains\Documents\Filament\Resources\DocumentAttachmentResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
 use App\Domains\Master\Filament\Resources\RoleResource;
@@ -47,6 +48,7 @@ class AdminPanelProvider extends PanelProvider
                 AuditLogResource::class,
                 DocumentNumberTemplateResource::class,
                 ProjectPeriodResource::class,
+                DocumentAttachmentResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

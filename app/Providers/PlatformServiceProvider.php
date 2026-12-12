@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Domains\Documents\Models\DocumentAttachment;
+use App\Domains\Documents\Policies\DocumentAttachmentPolicy;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Role;
@@ -42,6 +44,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(AuditLog::class, AuditLogPolicy::class);
         Gate::policy(DocumentNumberTemplate::class, DocumentNumberTemplatePolicy::class);
         Gate::policy(ProjectPeriod::class, ProjectPeriodPolicy::class);
+        Gate::policy(DocumentAttachment::class, DocumentAttachmentPolicy::class);
 
         Gate::before(function (mixed $user, string $ability): ?bool {
             if ($user instanceof User

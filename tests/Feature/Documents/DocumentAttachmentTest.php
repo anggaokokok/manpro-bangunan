@@ -1,0 +1,365 @@
+<?php
+
+namespace Tests\Feature\Documents;
+
+use App\Domains\Documents\Exceptions\InvalidDocumentAttachmentStatusException;
+use App\Domains\Documents\Filament\Resources\Pages\CreateDocumentAttachment;
+use App\Domains\Documents\Filament\Resources\Pages\ListDocumentAttachments;
+use App\Domains\Documents\Models\DocumentAttachment;
+use App\Domains\Documents\Services\DocumentAttachmentService;
+use App\Domains\Master\Models\Branch;
+use App\Domains\Master\Models\Company;
+use App\Domains\Master\Models\User;
+use App\Domains\Platform\Audit\Models\AuditLog;
+use App\Domains\Platform\Support\MissingCompanyContextException;
+use Database\Seeders\RolesPermissionsSeeder;
+use DomainException;
+use Illuminate\Database\QueryException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+class DocumentAttachmentTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_attach_creates_draft_with_next_revision_and_register_number(): void
+    {
+        Storage::fake('s3');
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $uploader = User::factory()->create(['company_id' => $company->id]);
+        $this->useCompanyContext($uploader);
+        $service = app(DocumentAttachmentService::class);
+
+        $key = $service->storeFile(UploadedFile::fake()->image('foto.jpg'), $company->id);
+        $this->assertMatchesRegularExpression('#^documents/'.$company->id.'/\d{4}/\d{2}/[0-9a-f-]+\.jpg$#', $key);
+        Storage::disk('s3')->assertExists($key);
+
+        $first = $service->attach(Company::class, $company->id, 'other', $key, $uploader->id, 'PT Contoh');
+        $second = $service->attach(Company::class, $company->id, 'other', $key, $uploader->id, 'PT Contoh');
+
+        $this->assertSame('Draft', $first->status);
+        $this->assertSame(1, $first->revision_number);
+        $this->assertSame(2, $second->revision_number);
+        $this->assertSame($uploader->id, $first->uploaded_by);
+        $this->assertMatchesRegularExpression('/^KNS-HQ-PRJ-ATTACHMENT-\d{4}-00000[12]$/', $first->register_number);
+        $this->assertSame('KNS-HQ-PRJ-ATTACHMENT-'.now()->year.'-000002', $second->register_number);
+    }
+
+    public function test_superseded_attachment_does_not_satisfy_gate(): void
+    {
+        $service = app(DocumentAttachmentService::class);
+        $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
+        $submitted = DocumentAttachment::factory()->create(['status' => 'Submitted']);
+        $approved = DocumentAttachment::factory()->create(['status' => 'Approved']);
+        $rejected = DocumentAttachment::factory()->create(['status' => 'Rejected']);
+        $superseded = DocumentAttachment::factory()->create(['status' => 'Superseded']);
+
+        $this->assertFalse($service->satisfiesGate($draft));
+        $this->assertTrue($service->satisfiesGate($submitted));
+        $this->assertTrue($service->satisfiesGate($approved));
+        $this->assertFalse($service->satisfiesGate($rejected));
+        $this->assertFalse($service->satisfiesGate($superseded));
+
+        // Factory membuat attachable (Company) unik per baris, jadi usableForGate per pasangan
+        // attachment di atas hanya bisa dipengaruhi status attachment itu sendiri:
+        $this->assertFalse($service->usableForGate($draft->attachable_type, $draft->attachable_id, $draft->type));
+        $this->assertTrue($service->usableForGate($submitted->attachable_type, $submitted->attachable_id, $submitted->type));
+        $this->assertFalse($service->usableForGate($superseded->attachable_type, $superseded->attachable_id, $superseded->type));
+    }
+
+    public function test_supersede_links_new_revision_and_flips_old_status(): void
+    {
+        $service = app(DocumentAttachmentService::class);
+        $old = DocumentAttachment::factory()->create(['status' => 'Approved', 'revision_number' => 1]);
+        $new = DocumentAttachment::factory()->create([
+            'attachable_type' => $old->attachable_type, 'attachable_id' => $old->attachable_id,
+            'type' => $old->type, 'status' => 'Draft', 'revision_number' => 2,
+            'company_id' => $old->company_id,
+        ]);
+        $actor = User::factory()->create(['company_id' => $old->company_id]);
+
+        $result = $service->supersede($old->id, $new->id, $actor->id);
+
+        $this->assertSame('Superseded', $old->fresh()->status);
+        $this->assertSame($old->id, $result->supersedes_id);
+        // Sekarang hanya ada $old (Superseded) dan $new (Draft) pada pasangan attachable+type ini:
+        $this->assertFalse($service->usableForGate($old->attachable_type, $old->attachable_id, $old->type));
+    }
+
+    public function test_invalid_attachment_type_is_rejected(): void
+    {
+        $this->expectException(ValidationException::class);
+        app(DocumentAttachmentService::class)->attach('App\\Domains\\Master\\Models\\Company', 1, 'type-ngawur', 'documents/x.jpg', 1);
+    }
+
+    public function test_attach_without_company_context_throws_missing_company_context_exception(): void
+    {
+        $this->expectException(MissingCompanyContextException::class);
+        app(DocumentAttachmentService::class)->attach(Company::class, 1, 'other', 'documents/x.jpg', 1);
+    }
+
+    public function test_mark_approved_from_draft_throws_not_approvable_with_stable_code(): void
+    {
+        $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
+        $actor = User::factory()->create();
+
+        try {
+            app(DocumentAttachmentService::class)->markApproved($draft->id, $actor->id);
+            $this->fail('markApproved dari Draft harus melempar InvalidDocumentAttachmentStatusException.');
+        } catch (InvalidDocumentAttachmentStatusException $e) {
+            $this->assertSame(InvalidDocumentAttachmentStatusException::CODE_NOT_APPROVABLE, $e->getMessage());
+            $this->assertSame('ATTACHMENT_NOT_APPROVABLE', $e->errorCode());
+            $this->assertSame('ATTACHMENT_NOT_APPROVABLE', $e->getCode());
+            $this->assertInstanceOf(DomainException::class, $e);
+        }
+
+        $this->assertSame('Draft', $draft->fresh()->status);
+    }
+
+    public function test_reject_requires_reason_and_only_from_submitted_with_stable_code(): void
+    {
+        $service = app(DocumentAttachmentService::class);
+        $actor = User::factory()->create();
+        $submitted = DocumentAttachment::factory()->create(['status' => 'Submitted']);
+        $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
+
+        try {
+            $service->reject($submitted->id, $actor->id, '   ');
+            $this->fail('reject dengan alasan kosong harus ValidationException.');
+        } catch (ValidationException) {
+            $this->assertSame('Submitted', $submitted->fresh()->status);
+        }
+
+        try {
+            $service->reject($draft->id, $actor->id, 'berkas tidak terbaca');
+            $this->fail('reject dari Draft harus ATTACHMENT_NOT_REJECTABLE.');
+        } catch (InvalidDocumentAttachmentStatusException $e) {
+            $this->assertSame('ATTACHMENT_NOT_REJECTABLE', $e->getMessage());
+            $this->assertSame('ATTACHMENT_NOT_REJECTABLE', $e->errorCode());
+        }
+
+        $rejected = $service->reject($submitted->id, $actor->id, 'berkas tidak terbaca');
+
+        $this->assertSame('Rejected', $rejected->status);
+        $this->assertSame('berkas tidak terbaca', $rejected->rejection_reason);
+
+        $rows = AuditLog::query()
+            ->where('auditable_type', DocumentAttachment::class)
+            ->where('auditable_id', $submitted->id);
+
+        $this->assertSame(1, (clone $rows)->where('event', 'rejected')->count());
+        $this->assertSame(0, (clone $rows)->where('event', 'updated')->count());
+    }
+
+    public function test_submit_and_approve_write_single_domain_audit_rows_without_generic_updated(): void
+    {
+        $service = app(DocumentAttachmentService::class);
+        $actor = User::factory()->create();
+        $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
+
+        $submitted = $service->submit($draft->id, $actor->id);
+
+        $this->assertSame('Submitted', $submitted->status);
+        $this->assertNotNull($submitted->submitted_at);
+
+        $approved = $service->markApproved($draft->id, $actor->id);
+
+        $this->assertSame('Approved', $approved->status);
+        $this->assertSame($actor->id, $approved->approved_by);
+        $this->assertNotNull($approved->approved_at);
+
+        $rows = AuditLog::query()
+            ->where('auditable_type', DocumentAttachment::class)
+            ->where('auditable_id', $draft->id);
+
+        $this->assertSame(1, (clone $rows)->where('event', 'submitted')->count());
+        $this->assertSame(1, (clone $rows)->where('event', 'approved')->count());
+        // Prinsip satu baris per perubahan bisnis: tidak ada baris generik kedua.
+        $this->assertSame(0, (clone $rows)->where('event', 'updated')->count());
+
+        try {
+            $service->submit($draft->id, $actor->id);
+            $this->fail('submit dari Approved harus ATTACHMENT_NOT_DRAFT.');
+        } catch (DomainException $e) {
+            $this->assertSame('ATTACHMENT_NOT_DRAFT', $e->getMessage());
+        }
+    }
+
+    public function test_supersede_rejects_non_supersedable_old_and_mismatched_new(): void
+    {
+        $service = app(DocumentAttachmentService::class);
+        $actor = User::factory()->create();
+
+        $draftOld = DocumentAttachment::factory()->create(['status' => 'Draft', 'revision_number' => 1]);
+        $draftNew = DocumentAttachment::factory()->create([
+            'attachable_type' => $draftOld->attachable_type,
+            'attachable_id' => $draftOld->attachable_id,
+            'type' => $draftOld->type,
+            'status' => 'Draft',
+            'revision_number' => 2,
+            'company_id' => $draftOld->company_id,
+        ]);
+
+        try {
+            $service->supersede($draftOld->id, $draftNew->id, $actor->id);
+            $this->fail('supersede dari Draft harus ATTACHMENT_NOT_SUPERSEDABLE.');
+        } catch (DomainException $e) {
+            $this->assertSame('ATTACHMENT_NOT_SUPERSEDABLE', $e->getMessage());
+        }
+
+        $approvedOld = DocumentAttachment::factory()->create(['status' => 'Approved', 'revision_number' => 1]);
+        $mismatchedNew = DocumentAttachment::factory()->create([
+            'attachable_type' => $approvedOld->attachable_type,
+            'attachable_id' => $approvedOld->attachable_id,
+            'type' => 'lab_result',
+            'status' => 'Draft',
+            'revision_number' => 2,
+            'company_id' => $approvedOld->company_id,
+        ]);
+
+        try {
+            $service->supersede($approvedOld->id, $mismatchedNew->id, $actor->id);
+            $this->fail('supersede dengan type berbeda harus ATTACHMENT_MISMATCH.');
+        } catch (DomainException $e) {
+            $this->assertSame('ATTACHMENT_MISMATCH', $e->getMessage());
+        }
+
+        $this->assertSame('Approved', $approvedOld->fresh()->status);
+    }
+
+    public function test_transition_audit_rows_are_scoped_to_attachment_company_and_branch(): void
+    {
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $draft = DocumentAttachment::factory()->create([
+            'status' => 'Draft',
+            'company_id' => $company->id,
+            'branch_id' => $branch->id,
+        ]);
+
+        // Tanpa CompanyContext pemanggil: baris audit manual wajib tetap
+        // ter-scope company/branch subjek (pointer Task 4), bukan konteks kosong.
+        app(DocumentAttachmentService::class)->submit($draft->id, $actor->id);
+
+        $row = AuditLog::query()
+            ->where('auditable_type', DocumentAttachment::class)
+            ->where('auditable_id', $draft->id)
+            ->where('event', 'submitted')
+            ->firstOrFail();
+
+        $this->assertSame($company->id, $row->company_id);
+        $this->assertSame($branch->id, $row->branch_id);
+        $this->assertSame($actor->id, $row->actor_id);
+    }
+
+    public function test_revision_tuple_is_unique_per_attachable_and_type(): void
+    {
+        $first = DocumentAttachment::factory()->create(['revision_number' => 1]);
+
+        $this->expectException(QueryException::class);
+        DocumentAttachment::factory()->create([
+            'attachable_type' => $first->attachable_type,
+            'attachable_id' => $first->attachable_id,
+            'type' => $first->type,
+            'revision_number' => 1,
+        ]);
+    }
+
+    public function test_filament_submit_and_approve_actions_call_service_for_permitted_actor_within_scope(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        Storage::fake('s3');
+
+        $company = Company::factory()->create();
+        $draft = DocumentAttachment::factory()->create([
+            'company_id' => $company->id,
+            'branch_id' => null,
+            'status' => 'Draft',
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $actor->givePermissionTo('documents.attachments.approve');
+        $this->actingAs($actor);
+
+        Livewire::test(ListDocumentAttachments::class)
+            ->assertTableActionVisible('submit', $draft)
+            ->callTableAction('submit', $draft);
+
+        $this->assertSame('Submitted', $draft->fresh()->status);
+
+        Livewire::test(ListDocumentAttachments::class)
+            ->assertTableActionVisible('approve', $draft)
+            ->callTableAction('approve', $draft);
+
+        $draft->refresh();
+        $this->assertSame('Approved', $draft->status);
+        $this->assertSame($actor->id, (int) $draft->approved_by);
+        $this->assertDatabaseHas('audit_logs', [
+            'auditable_type' => DocumentAttachment::class,
+            'auditable_id' => $draft->id,
+            'event' => 'approved',
+            'company_id' => $company->id,
+            'actor_id' => $actor->id,
+        ]);
+    }
+
+    public function test_filament_approve_and_reject_actions_are_hidden_without_approve_permission(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $company = Company::factory()->create();
+        $submitted = DocumentAttachment::factory()->create([
+            'company_id' => $company->id,
+            'branch_id' => null,
+            'status' => 'Submitted',
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        $this->assertFalse($actor->can('approve', $submitted));
+
+        Livewire::test(ListDocumentAttachments::class)
+            ->assertTableActionHidden('approve', $submitted)
+            ->assertTableActionHidden('reject', $submitted);
+
+        $this->assertSame('Submitted', $submitted->fresh()->status);
+    }
+
+    public function test_filament_create_page_attaches_uploaded_file_as_draft_for_bound_actor(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        Storage::fake('s3');
+
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        Livewire::test(CreateDocumentAttachment::class)
+            ->fillForm([
+                'attachable_type' => Company::class,
+                'attachable_id' => $company->id,
+                'type' => 'other',
+                'title' => 'Bukti contoh',
+                'issuer' => 'PT Contoh',
+                'file' => UploadedFile::fake()->image('bukti.jpg'),
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $attachment = DocumentAttachment::query()->sole();
+
+        $this->assertSame('Draft', $attachment->status);
+        $this->assertSame($actor->id, (int) $attachment->uploaded_by);
+        $this->assertSame($company->id, (int) $attachment->company_id);
+        $this->assertSame(1, (int) $attachment->revision_number);
+        $this->assertNotNull($attachment->register_number);
+        Storage::disk('s3')->assertExists($attachment->file_path);
+    }
+}
