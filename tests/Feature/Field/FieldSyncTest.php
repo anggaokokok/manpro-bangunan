@@ -304,6 +304,111 @@ class FieldSyncTest extends TestCase
         }
     }
 
+    public function test_sync_after_resolve_reopens_same_conflict_row_when_payload_still_fails(): void
+    {
+        Storage::fake('s3');
+        [$company, $branch, $project, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $this->periodRow($company, $branch, $project, 3, ProjectPeriod::STATUS_CLOSED);
+        $item = $this->rabItem($company, $branch, $project);
+        $reportUuid = (string) Str::uuid();
+        $entryUuid = (string) Str::uuid();
+        $payload = fn (): array => $this->syncPayload($project, $item, $reportUuid, $entryUuid);
+
+        $this->actingAs($actor);
+        $this->post('/field-sync/batch', ['items' => [$payload()]])
+            ->assertOk()->assertJsonPath('results.0.status', 'conflict');
+        $conflict = FieldSyncConflict::sole();
+
+        app(FieldSyncService::class)->resolveConflict((int) $conflict->id, $actor);
+        $this->assertSame(FieldSyncConflict::STATUS_RESOLVED, $conflict->fresh()->status);
+
+        // Payload yang sama masih gagal: baris yang sama dibuka
+        // kembali Open (fix round 1/5), bukan baris kedua dan
+        // bukan baris Resolved yang diam.
+        $this->post('/field-sync/batch', ['items' => [$payload()]])
+            ->assertOk()
+            ->assertJsonPath('results.0.status', 'conflict')
+            ->assertJsonPath('results.0.reason', 'PERIOD_CLOSED');
+
+        $this->assertSame(1, FieldSyncConflict::query()->count());
+        $reopened = FieldSyncConflict::sole();
+        $this->assertSame($conflict->id, $reopened->id);
+        $this->assertSame(FieldSyncConflict::STATUS_OPEN, $reopened->status);
+        $this->assertSame('PERIOD_CLOSED', $reopened->reason_code);
+        $this->assertNull($reopened->resolved_by);
+        $this->assertNull($reopened->resolved_at);
+    }
+
+    public function test_sync_repeated_failure_with_new_reason_updates_same_conflict_row(): void
+    {
+        Storage::fake('s3');
+        [$company, $branch, $project, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $item = $this->rabItem($company, $branch, $project);
+        $reportUuid = (string) Str::uuid();
+        $entryUuid = (string) Str::uuid();
+
+        // Kegagalan pertama: belum ada baris periode Maret.
+        $this->actingAs($actor);
+        $this->post('/field-sync/batch', [
+            'items' => [$this->syncPayload($project, $item, $reportUuid, $entryUuid)],
+        ])->assertOk()
+            ->assertJsonPath('results.0.status', 'conflict')
+            ->assertJsonPath('results.0.reason', 'PERIOD_NOT_DEFINED');
+        $first = FieldSyncConflict::sole();
+        $this->assertSame('10.0000', $first->payload['progress_entries'][0]['period_volume']);
+
+        // Periode ditutup + payload berubah: kegagalan ulang
+        // dengan reason berbeda memperbarui baris yang sama —
+        // reason_code dan payload mengikuti kegagalan terbaru.
+        $this->periodRow($company, $branch, $project, 3, ProjectPeriod::STATUS_CLOSED);
+        $this->post('/field-sync/batch', [
+            'items' => [$this->syncPayload($project, $item, $reportUuid, $entryUuid, '2026-03-05', '42.5000')],
+        ])->assertOk()
+            ->assertJsonPath('results.0.status', 'conflict')
+            ->assertJsonPath('results.0.reason', 'PERIOD_CLOSED');
+
+        $this->assertSame(1, FieldSyncConflict::query()->count());
+        $updated = FieldSyncConflict::sole();
+        $this->assertSame($first->id, $updated->id);
+        $this->assertSame('PERIOD_CLOSED', $updated->reason_code);
+        $this->assertSame('42.5000', $updated->payload['progress_entries'][0]['period_volume']);
+        $this->assertSame(FieldSyncConflict::STATUS_OPEN, $updated->status);
+        $this->assertSame($actor->id, (int) $updated->actor_id);
+    }
+
+    public function test_sync_repeated_failure_revives_soft_deleted_conflict_row_same_identity(): void
+    {
+        Storage::fake('s3');
+        [$company, $branch, $project, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $this->periodRow($company, $branch, $project, 3, ProjectPeriod::STATUS_CLOSED);
+        $item = $this->rabItem($company, $branch, $project);
+        $reportUuid = (string) Str::uuid();
+        $entryUuid = (string) Str::uuid();
+
+        $this->actingAs($actor);
+        $this->post('/field-sync/batch', [
+            'items' => [$this->syncPayload($project, $item, $reportUuid, $entryUuid)],
+        ])->assertOk()->assertJsonPath('results.0.status', 'conflict');
+        $conflict = FieldSyncConflict::sole();
+        $conflict->delete();
+
+        $this->post('/field-sync/batch', [
+            'items' => [$this->syncPayload($project, $item, $reportUuid, $entryUuid)],
+        ])->assertOk()->assertJsonPath('results.0.status', 'conflict');
+
+        // Baris konflik yang sama hidup kembali Open; tetap
+        // tepat satu baris termasuk yang terarsip.
+        $this->assertSame(1, FieldSyncConflict::withTrashed()->count());
+        $revived = FieldSyncConflict::sole();
+        $this->assertSame($conflict->id, $revived->id);
+        $this->assertSame(FieldSyncConflict::STATUS_OPEN, $revived->status);
+        $this->assertNull($revived->deleted_at);
+        $this->assertSame(0, DailyReport::query()->count());
+    }
+
     public function test_filament_view_sync_conflict_and_resolve_action(): void
     {
         [$company, $branch, $project, $actor] = $this->scenario();

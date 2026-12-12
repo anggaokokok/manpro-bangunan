@@ -82,11 +82,15 @@ use Throwable;
  *    attach diterima mengikuti protokol P-12 existing).
  * 5. Konflik: exception domain/validasi/otorisasi pada
  *    langkah 3–4 dicatat sebagai FieldSyncConflict Open
- *    (atau yang sudah ada untuk identitas komposit itu)
  *    dalam transaksi terpisah sesudah rollback — bila dibuat
  *    di dalam transaksi item yang melempar, rollback ikut
  *    menghapusnya (ruling K13) — dengan reason_code dari
  *    exception dan ringkasan payload tanpa isi berkas.
+ *    Pencatatannya upsert stage-aware atas identitas
+ *    komposit (fix round 1/5): baris yang sama diperbarui
+ *    menjadi kegagalan terbaru dan dibuka kembali Open
+ *    (resolved_by/resolved_at/deleted_at dikosongkan), tidak
+ *    pernah baris kedua untuk kegagalan ulang.
  *
  * resolveConflict hanya menandai Open -> Resolved (baris
  * konflik wajib Open, selain itu SYNC_CONFLICT_NOT_OPEN;
@@ -675,15 +679,28 @@ class FieldSyncService
     }
 
     /**
-     * Catat (atau kembalikan yang sudah ada) baris konflik Open
-     * untuk identitas komposit item ini. Company konflik:
-     * company aktor bila aktor terikat dan proyek item milik
-     * company lain (kasus foreign/replay asing — baris tidak
-     * boleh masuk antrean pemilik data), selain itu company
-     * proyek/laporan yang menjadi konteks item. Null bila
-     * company tidak dapat ditentukan (aktor platform tanpa
-     * proyek yang dapat di-resolve) — hasil tetap conflict
-     * tanpa baris.
+     * Upsert stage-aware baris konflik untuk identitas komposit
+     * item ini (fix round 1/5): kunci baris existing
+     * `(company_id, client_uuid)` di dalam transaksi pencatatan
+     * konflik itu sendiri; bila ada, baris yang sama diperbarui
+     * menjadi kegagalan terbaru — status Open, reason_code/
+     * payload/actor/project/branch konteks terbaru,
+     * resolved_by/resolved_at dikosongkan, dan deleted_at
+     * dikosongkan bila baris existing ter-soft-delete (baris
+     * konflik ini hidup kembali sebagai antrean aktif yang
+     * sama; tidak ada DailyReport yang di-resurrect di jalur
+     * ini). Bila belum ada, buat baru. Tidak pernah ada baris
+     * kedua untuk identitas yang sama. Unique-violation race
+     * (dua kegagalan konkuren) memuat ulang baris pemenang
+     * lalu memperbarui baris yang sama.
+     *
+     * Company konflik: company aktor bila aktor terikat dan
+     * proyek item milik company lain (kasus foreign/replay
+     * asing — baris tidak boleh masuk antrean pemilik data),
+     * selain itu company proyek/laporan yang menjadi konteks
+     * item. Null bila company tidak dapat ditentukan (aktor
+     * platform tanpa proyek yang dapat di-resolve) — hasil
+     * tetap conflict tanpa baris.
      *
      * @param  array<string, mixed>  $item
      */
@@ -708,32 +725,78 @@ class FieldSyncService
         $actorId = (int) $actor->getAuthIdentifier();
         $summary = $this->payloadSummary($item);
 
-        $create = fn (): FieldSyncConflict => FieldSyncConflict::query()
-            ->withoutGlobalScopes()
-            ->firstOrCreate(
-                ['company_id' => $companyId, 'client_uuid' => $clientUuid],
-                [
+        $applyLatestFailure = static function (FieldSyncConflict $conflict) use ($branchId, $projectId, $actorId, $reasonCode, $summary): FieldSyncConflict {
+            $conflict->branch_id = $branchId;
+            $conflict->project_id = $projectId;
+            $conflict->actor_id = $actorId;
+            $conflict->reason_code = $reasonCode;
+            $conflict->payload = $summary;
+            $conflict->status = FieldSyncConflict::STATUS_OPEN;
+            $conflict->resolved_by = null;
+            $conflict->resolved_at = null;
+            $conflict->deleted_at = null;
+            $conflict->save();
+
+            return $conflict;
+        };
+
+        $upsert = function () use ($companyId, $clientUuid, $branchId, $projectId, $actorId, $reasonCode, $summary, $applyLatestFailure): FieldSyncConflict {
+            return DB::transaction(function () use ($companyId, $clientUuid, $branchId, $projectId, $actorId, $reasonCode, $summary, $applyLatestFailure): FieldSyncConflict {
+                /** @var ?FieldSyncConflict $existing */
+                $existing = FieldSyncConflict::query()
+                    ->withoutGlobalScopes()
+                    ->where('company_id', $companyId)
+                    ->where('client_uuid', $clientUuid)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($existing !== null) {
+                    return $applyLatestFailure($existing);
+                }
+
+                return FieldSyncConflict::query()->create([
+                    'company_id' => $companyId,
                     'branch_id' => $branchId,
                     'project_id' => $projectId,
                     'actor_id' => $actorId,
+                    'client_uuid' => $clientUuid,
                     'reason_code' => $reasonCode,
                     'payload' => $summary,
                     'status' => FieldSyncConflict::STATUS_OPEN,
                     'resolved_by' => null,
                     'resolved_at' => null,
-                ],
-            );
+                ]);
+            });
+        };
 
         try {
-            return $this->companyContext->runWith($companyId, $branchId, $actorId, $create);
-        } catch (QueryException) {
+            return $this->companyContext->runWith($companyId, $branchId, $actorId, $upsert);
+        } catch (QueryException $e) {
             // Race dua kegagalan konkuren untuk identitas yang
-            // sama: kembalikan baris yang menang.
-            return FieldSyncConflict::query()
-                ->withoutGlobalScopes()
-                ->where('company_id', $companyId)
-                ->where('client_uuid', $clientUuid)
-                ->first();
+            // sama: baris pemenang sudah commit; kunci dan
+            // perbarui baris yang sama dengan kegagalan ini.
+            return $this->companyContext->runWith(
+                $companyId,
+                $branchId,
+                $actorId,
+                function () use ($companyId, $clientUuid, $applyLatestFailure, $e): FieldSyncConflict {
+                    return DB::transaction(function () use ($companyId, $clientUuid, $applyLatestFailure, $e): FieldSyncConflict {
+                        /** @var ?FieldSyncConflict $winner */
+                        $winner = FieldSyncConflict::query()
+                            ->withoutGlobalScopes()
+                            ->where('company_id', $companyId)
+                            ->where('client_uuid', $clientUuid)
+                            ->lockForUpdate()
+                            ->first();
+
+                        if ($winner === null) {
+                            throw $e;
+                        }
+
+                        return $applyLatestFailure($winner);
+                    });
+                },
+            );
         }
     }
 
