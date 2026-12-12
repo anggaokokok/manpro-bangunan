@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditEquipment;
 use App\Domains\Master\Filament\Resources\Pages\ListEquipment;
 use App\Domains\Master\Models\Equipment;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -133,7 +134,8 @@ class EquipmentResource extends Resource
                 $branchSelect,
                 TextInput::make('code')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'equipment', column: 'code', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 TextInput::make('name')
                     ->required()
                     ->maxLength(255),
@@ -142,7 +144,7 @@ class EquipmentResource extends Resource
                     ->maxLength(255),
                 Textarea::make('notes')
                     ->nullable()
-                    ->maxLength(1000)
+                    ->maxLength(255)
                     ->columnSpanFull(),
                 Toggle::make('is_active')
                     ->required(),

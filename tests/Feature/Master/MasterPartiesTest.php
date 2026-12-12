@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Master;
 
+use App\Domains\Master\Filament\Resources\Pages\CreateClient;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Client;
 use App\Domains\Master\Models\Company;
@@ -13,6 +14,7 @@ use App\Domains\Platform\Audit\Models\AuditLog;
 use Database\Seeders\RolesPermissionsSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class MasterPartiesTest extends TestCase
@@ -130,6 +132,35 @@ class MasterPartiesTest extends TestCase
                 fn (string $permission): bool => in_array($permission, $expected, true)
             ))
         );
+    }
+
+    public function test_filament_create_client_with_duplicate_code_same_company_is_validation_error(): void
+    {
+        // Paket D1: duplikat (company_id, code) pada form master wajib
+        // menjadi validation error, bukan QueryException HTTP 500.
+        $this->seed(RolesPermissionsSeeder::class);
+        $company = Company::factory()->create();
+        Client::factory()->create(['company_id' => $company->id, 'code' => 'CLI-DUP']);
+
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('master.clients.view');
+        $actor->givePermissionTo('master.clients.create');
+        $this->actingAs($actor);
+
+        // Render via HTTP dulu (pola suite): menghangatkan panel
+        // Filament agar mount Livewire::test halaman create sah.
+        $this->get('/admin/clients/create')->assertOk();
+
+        Livewire::test(CreateClient::class)
+            ->fillForm([
+                'code' => 'CLI-DUP',
+                'name' => 'Klien Duplikat',
+                'is_active' => true,
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['code']);
+
+        $this->assertSame(1, Client::query()->where('code', 'CLI-DUP')->count());
     }
 
     public function test_all_master_party_resources_are_registered_in_panel(): void

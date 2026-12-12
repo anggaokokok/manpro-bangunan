@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditSupplier;
 use App\Domains\Master\Filament\Resources\Pages\ListSuppliers;
 use App\Domains\Master\Models\Supplier;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -133,13 +134,14 @@ class SupplierResource extends Resource
                 $branchSelect,
                 TextInput::make('code')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'suppliers', column: 'code', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 TextInput::make('name')
                     ->required()
                     ->maxLength(255),
                 Textarea::make('address')
                     ->nullable()
-                    ->maxLength(1000)
+                    ->maxLength(255)
                     ->columnSpanFull(),
                 TextInput::make('contact_name')
                     ->nullable()

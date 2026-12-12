@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditMaterialCategory;
 use App\Domains\Master\Filament\Resources\Pages\ListMaterialCategories;
 use App\Domains\Master\Models\MaterialCategory;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -126,7 +127,8 @@ class MaterialCategoryResource extends Resource
                 $branchSelect,
                 TextInput::make('name')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'material_categories', column: 'name', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 Toggle::make('is_active')
                     ->required(),
             ]);

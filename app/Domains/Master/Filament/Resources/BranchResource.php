@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditBranch;
 use App\Domains\Master\Filament\Resources\Pages\ListBranches;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -62,7 +63,8 @@ class BranchResource extends Resource
                     ->maxLength(255),
                 TextInput::make('code')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'branches', column: 'code', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 Toggle::make('is_active')
                     ->required(),
             ]);

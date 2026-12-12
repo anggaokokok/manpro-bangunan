@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditSubcontractor;
 use App\Domains\Master\Filament\Resources\Pages\ListSubcontractors;
 use App\Domains\Master\Models\Subcontractor;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -133,13 +134,14 @@ class SubcontractorResource extends Resource
                 $branchSelect,
                 TextInput::make('code')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'subcontractors', column: 'code', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 TextInput::make('name')
                     ->required()
                     ->maxLength(255),
                 Textarea::make('address')
                     ->nullable()
-                    ->maxLength(1000)
+                    ->maxLength(255)
                     ->columnSpanFull(),
                 TextInput::make('contact_name')
                     ->nullable()

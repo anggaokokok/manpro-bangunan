@@ -516,4 +516,29 @@ class DocumentNumberingTest extends TestCase
         $this->assertNull($global->refresh()->company_id);
         $this->assertSame('GLOBAL2-{SEQ}', $global->template);
     }
+
+    public function test_filament_template_without_seq_placeholder_is_validation_error(): void
+    {
+        // Paket D3: template wajib memuat {SEQ} pada form; penolakan
+        // berupa validation error dan tidak ada baris tercipta.
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $platform = User::factory()->create(['company_id' => null, 'branch_id' => null]);
+        $platform->assignRole('Direksi');
+        $this->actingAs($platform);
+
+        Livewire::test(CreateDocumentNumberTemplate::class)
+            ->fillForm([
+                'company_id' => null,
+                'branch_id' => null,
+                'project_code' => null,
+                'document_type' => 'INV',
+                'template' => '{COMPANY}-{YEAR}',
+                'is_default' => true,
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['template']);
+
+        $this->assertDatabaseCount('document_number_templates', 0);
+    }
 }

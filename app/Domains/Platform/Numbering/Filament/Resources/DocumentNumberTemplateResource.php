@@ -136,7 +136,17 @@ class DocumentNumberTemplateResource extends Resource
                 TextInput::make('template')
                     ->required()
                     ->helperText('Placeholder: {COMPANY} {BRANCH} {PROJECT} {TYPE} {YEAR} {SEQ}.')
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    // Paket D3: template tanpa {SEQ} ditolak di form
+                    // (validation error), bukan fail-closed QueryException
+                    // saat nomor dibangun service. Closure luar adalah
+                    // pola rule Filament (mengembalikan closure rule
+                    // Laravel dalam), sama seperti rule distinct bawaan.
+                    ->rule(static fn (): \Closure => static function (string $attribute, mixed $value, \Closure $fail): void {
+                        if (! is_string($value) || ! str_contains($value, '{SEQ}')) {
+                            $fail('Template nomor dokumen wajib memuat placeholder {SEQ}.');
+                        }
+                    }),
                 Toggle::make('is_default')
                     ->default(true)
                     ->required(),

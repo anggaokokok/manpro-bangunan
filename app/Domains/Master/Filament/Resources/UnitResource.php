@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditUnit;
 use App\Domains\Master\Filament\Resources\Pages\ListUnits;
 use App\Domains\Master\Models\Unit;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -129,7 +130,8 @@ class UnitResource extends Resource
                     ->maxLength(255),
                 TextInput::make('symbol')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'units', column: 'symbol', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 Toggle::make('is_active')
                     ->required(),
             ]);

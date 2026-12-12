@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditMaterial;
 use App\Domains\Master\Filament\Resources\Pages\ListMaterials;
 use App\Domains\Master\Models\Material;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use App\Domains\Master\Policies\MaterialPolicy;
 use App\Domains\Master\Services\MaterialService;
 use Filament\Actions\Action;
@@ -154,7 +155,8 @@ class MaterialResource extends Resource
                 $branchSelect,
                 TextInput::make('code')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'materials', column: 'code', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 TextInput::make('name')
                     ->required()
                     ->maxLength(255),

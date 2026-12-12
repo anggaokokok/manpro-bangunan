@@ -7,6 +7,7 @@ use App\Domains\Master\Filament\Resources\Pages\EditWorkItem;
 use App\Domains\Master\Filament\Resources\Pages\ListWorkItems;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Models\WorkItem;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Repeater;
@@ -146,7 +147,8 @@ class WorkItemResource extends Resource
                 $branchSelect,
                 TextInput::make('code')
                     ->required()
-                    ->maxLength(255),
+                    ->maxLength(255)
+                    ->unique(table: 'work_items', column: 'code', ignoreRecord: true, modifyRuleUsing: CompanyScopedUniqueRule::usingCompanyScope()),
                 TextInput::make('name')
                     ->required()
                     ->maxLength(255),
