@@ -15,12 +15,22 @@ class CompanyContext
 
     /**
      * User konteks saat ini, bila id user konteks diketahui.
+     *
+     * Lookup berdasarkan primary key eksplisit sengaja melewati
+     * BranchScope: konteks dapat sedang dibungkus runWith dengan scope
+     * subjek (pola T7/T8/B/E), sementara aktor yang sah boleh
+     * level-company (branch_id null) atau platform (company_id null)
+     * terhadap subjek branch-spesifik. Tanpa bypass ini identitas
+     * aktor seperti itu tersaring hilang oleh scope subjek dan baris
+     * audit/keputusan kehilangan actor_id.
      */
     public function user(): ?User
     {
         if ($this->userId !== null) {
             /** @var ?User $user */
-            $user = User::query()->find($this->userId);
+            $user = User::query()
+                ->withoutGlobalScope(BranchScope::class)
+                ->find($this->userId);
 
             return $user;
         }

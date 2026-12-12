@@ -380,14 +380,30 @@ class ApprovalService
     private function applySubjectApproval(ApprovalRequest $request, int $actorId): void
     {
         if ($request->subject_type === DocumentAttachment::class) {
-            $this->attachmentService->markApproved((int) $request->subject_id, $actorId);
+            // Paket E: DocumentAttachmentService memeriksa ulang aktor
+            // CompanyContext di titik service. Bungkus panggilan final
+            // dengan runWith(scope request, aktor yang sudah
+            // diotorisasi strict di authorizeActor()) agar jalur sah
+            // ini tidak patah bila pemanggil ApprovalService tidak
+            // membawa CompanyContext; runWith memulihkan konteks lama.
+            $this->companyContext->runWith(
+                (int) $request->company_id,
+                $request->branch_id !== null ? (int) $request->branch_id : null,
+                $actorId,
+                fn (): DocumentAttachment => $this->attachmentService->markApproved((int) $request->subject_id, $actorId),
+            );
         }
     }
 
     private function applySubjectRejection(ApprovalRequest $request, int $actorId, string $reason): void
     {
         if ($request->subject_type === DocumentAttachment::class) {
-            $this->attachmentService->reject((int) $request->subject_id, $actorId, $reason);
+            $this->companyContext->runWith(
+                (int) $request->company_id,
+                $request->branch_id !== null ? (int) $request->branch_id : null,
+                $actorId,
+                fn (): DocumentAttachment => $this->attachmentService->reject((int) $request->subject_id, $actorId, $reason),
+            );
         }
     }
 

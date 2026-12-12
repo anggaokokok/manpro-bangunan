@@ -9,6 +9,7 @@ use App\Domains\Platform\Numbering\Services\DocumentNumberService;
 use App\Domains\Platform\Support\CompanyContext;
 use App\Domains\Platform\Support\MissingCompanyContextException;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -38,6 +39,15 @@ use Illuminate\Validation\ValidationException;
  * scope di service itu). Resource Filament lampiran hanya dapat
  * mengajukan (ApprovalService::submit), tidak lagi memutuskan
  * langsung.
+ *
+ * Scope aktor di titik service (Paket E, konsisten dengan
+ * ApprovalService/MaterialService): setiap metode transisi publik
+ * memeriksa ulang aktor CompanyContext terhadap lampiran dengan
+ * formula attachment yang berlaku (lihat assertActorWithinScope),
+ * sehingga pemanggilan service langsung oleh aktor company lain
+ * ditolak. ApprovalService membungkus panggilan finalnya dengan
+ * runWith(scope request, aktor yang sudah diotorisasi secara
+ * strict di sana), sehingga jalur sahnya tidak patah.
  */
 class DocumentAttachmentService
 {
@@ -139,11 +149,13 @@ class DocumentAttachmentService
      * Draft -> Submitted (+submitted_at), audit `submitted`.
      *
      * @throws DomainException ATTACHMENT_NOT_DRAFT bila status bukan Draft
+     * @throws AuthorizationException Bila aktor konteks tidak ada atau di luar scope lampiran
      */
     public function submit(int $attachmentId, int $actorId): DocumentAttachment
     {
         return DB::transaction(function () use ($attachmentId, $actorId): DocumentAttachment {
             $attachment = $this->lockAttachment($attachmentId);
+            $this->assertActorWithinScope($attachment);
 
             if ($attachment->status !== DocumentAttachment::STATUS_DRAFT) {
                 throw new DomainException('ATTACHMENT_NOT_DRAFT');
@@ -170,11 +182,13 @@ class DocumentAttachmentService
      * lihat batas pada docblock class.
      *
      * @throws InvalidDocumentAttachmentStatusException ATTACHMENT_NOT_APPROVABLE bila status bukan Submitted
+     * @throws AuthorizationException Bila aktor konteks tidak ada atau di luar scope lampiran
      */
     public function markApproved(int $attachmentId, int $actorId): DocumentAttachment
     {
         return DB::transaction(function () use ($attachmentId, $actorId): DocumentAttachment {
             $attachment = $this->lockAttachment($attachmentId);
+            $this->assertActorWithinScope($attachment);
 
             if ($attachment->status !== DocumentAttachment::STATUS_SUBMITTED) {
                 throw InvalidDocumentAttachmentStatusException::notApprovable();
@@ -202,6 +216,7 @@ class DocumentAttachmentService
      *
      * @throws ValidationException Bila alasan kosong/whitespace
      * @throws InvalidDocumentAttachmentStatusException ATTACHMENT_NOT_REJECTABLE bila status bukan Submitted
+     * @throws AuthorizationException Bila aktor konteks tidak ada atau di luar scope lampiran
      */
     public function reject(int $attachmentId, int $actorId, string $reason): DocumentAttachment
     {
@@ -213,6 +228,7 @@ class DocumentAttachmentService
 
         return DB::transaction(function () use ($attachmentId, $actorId, $reason): DocumentAttachment {
             $attachment = $this->lockAttachment($attachmentId);
+            $this->assertActorWithinScope($attachment);
 
             if ($attachment->status !== DocumentAttachment::STATUS_SUBMITTED) {
                 throw InvalidDocumentAttachmentStatusException::notRejectable();
@@ -242,6 +258,7 @@ class DocumentAttachmentService
      * baris generik kedua. Mengembalikan lampiran baru.
      *
      * @throws DomainException ATTACHMENT_NOT_SUPERSEDABLE bila status lama tidak dapat digantikan; ATTACHMENT_MISMATCH bila pasangan/type berbeda atau id sama
+     * @throws AuthorizationException Bila aktor konteks tidak ada atau di luar scope lampiran lama/baru
      */
     public function supersede(int $oldAttachmentId, int $newAttachmentId, int $actorId): DocumentAttachment
     {
@@ -252,6 +269,8 @@ class DocumentAttachmentService
 
             $old = $this->lockAttachment($oldAttachmentId);
             $new = $this->lockAttachment($newAttachmentId);
+            $this->assertActorWithinScope($old);
+            $this->assertActorWithinScope($new);
 
             if (! in_array($old->status, [DocumentAttachment::STATUS_SUBMITTED, DocumentAttachment::STATUS_APPROVED], true)) {
                 throw new DomainException('ATTACHMENT_NOT_SUPERSEDABLE');
@@ -302,6 +321,47 @@ class DocumentAttachmentService
             ->where('type', $type)
             ->whereIn('status', DocumentAttachment::GATE_STATUSES)
             ->exists();
+    }
+
+    /**
+     * Periksa ulang scope aktor CompanyContext terhadap lampiran
+     * (Paket E): tanpa aktor konteks untuk aksi user-facing ditolak;
+     * platform (company_id null) selalu lolos; selain itu company
+     * wajib sama dan (branch_id lampiran null ATAU branch_id aktor
+     * null ATAU keduanya sama) — formula yang sama dengan
+     * DocumentAttachmentPolicy::withinScope. Jalur ApprovalService
+     * sudah memeriksa scope aktor secara strict (ChecksCompanyBranch)
+     * sebelum memanggil transisi final dan membungkus panggilan itu
+     * dengan runWith(scope request, aktor terotorisasi), sehingga
+     * aktor branch-null/platform untuk attachment branch-null dan
+     * aktor branch-bound untuk attachment cabangnya tetap lolos
+     * pemeriksaan di sini.
+     *
+     * @throws AuthorizationException Bila aktor konteks tidak ada atau di luar scope lampiran
+     */
+    private function assertActorWithinScope(DocumentAttachment $attachment): void
+    {
+        $actor = $this->companyContext->user();
+
+        if ($actor === null) {
+            throw new AuthorizationException('Aksi lampiran memerlukan aktor pada CompanyContext.');
+        }
+
+        if ($actor->company_id === null) {
+            return;
+        }
+
+        if ((int) $actor->company_id !== (int) $attachment->company_id) {
+            throw new AuthorizationException('Aktor berada di luar scope company/branch lampiran.');
+        }
+
+        if ($actor->branch_id === null || $attachment->branch_id === null) {
+            return;
+        }
+
+        if ((int) $actor->branch_id !== (int) $attachment->branch_id) {
+            throw new AuthorizationException('Aktor berada di luar scope company/branch lampiran.');
+        }
     }
 
     /**

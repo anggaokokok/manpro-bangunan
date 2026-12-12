@@ -84,6 +84,8 @@ class DocumentAttachmentTest extends TestCase
             'company_id' => $old->company_id,
         ]);
         $actor = User::factory()->create(['company_id' => $old->company_id]);
+        // Paket E: transisi service memeriksa aktor CompanyContext.
+        $this->useCompanyContext($actor);
 
         $result = $service->supersede($old->id, $new->id, $actor->id);
 
@@ -109,6 +111,7 @@ class DocumentAttachmentTest extends TestCase
     {
         $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
         $actor = User::factory()->create();
+        $this->useCompanyContext($actor);
 
         try {
             app(DocumentAttachmentService::class)->markApproved($draft->id, $actor->id);
@@ -127,6 +130,7 @@ class DocumentAttachmentTest extends TestCase
     {
         $service = app(DocumentAttachmentService::class);
         $actor = User::factory()->create();
+        $this->useCompanyContext($actor);
         $submitted = DocumentAttachment::factory()->create(['status' => 'Submitted']);
         $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
 
@@ -162,6 +166,7 @@ class DocumentAttachmentTest extends TestCase
     {
         $service = app(DocumentAttachmentService::class);
         $actor = User::factory()->create();
+        $this->useCompanyContext($actor);
         $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
 
         $submitted = $service->submit($draft->id, $actor->id);
@@ -196,6 +201,7 @@ class DocumentAttachmentTest extends TestCase
     {
         $service = app(DocumentAttachmentService::class);
         $actor = User::factory()->create();
+        $this->useCompanyContext($actor);
 
         $draftOld = DocumentAttachment::factory()->create(['status' => 'Draft', 'revision_number' => 1]);
         $draftNew = DocumentAttachment::factory()->create([
@@ -245,8 +251,15 @@ class DocumentAttachmentTest extends TestCase
             'branch_id' => $branch->id,
         ]);
 
-        // Tanpa CompanyContext pemanggil: baris audit manual wajib tetap
-        // ter-scope company/branch subjek (pointer Task 4), bukan konteks kosong.
+        // Konteks pemanggil level-company (branch null) berbeda dari
+        // scope subjek branch-spesifik: baris audit manual wajib tetap
+        // ter-scope company/branch subjek (pointer Task 4) dan beraktor
+        // eksplisit, bukan konteks pemanggil. (Paket E kini menolak
+        // submit tanpa aktor konteks sama sekali — diuji terpisah di
+        // test_actor_from_another_company... di bawah.)
+        $caller = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $this->useCompanyContext($caller);
+
         app(DocumentAttachmentService::class)->submit($draft->id, $actor->id);
 
         $row = AuditLog::query()
@@ -258,6 +271,62 @@ class DocumentAttachmentTest extends TestCase
         $this->assertSame($company->id, $row->company_id);
         $this->assertSame($branch->id, $row->branch_id);
         $this->assertSame($actor->id, $row->actor_id);
+    }
+
+    public function test_actor_from_another_company_is_rejected_on_direct_submit_and_supersede_but_same_company_passes(): void
+    {
+        // Paket E: scope aktor diperiksa di DocumentAttachmentService
+        // sendiri, bukan hanya di policy/ApprovalService — pemanggilan
+        // service langsung oleh aktor company lain wajib ditolak.
+        $service = app(DocumentAttachmentService::class);
+        $company = Company::factory()->create();
+        $draft = DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'status' => 'Draft',
+        ]);
+        $old = DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null,
+            'attachable_type' => $draft->attachable_type, 'attachable_id' => $draft->attachable_id,
+            'type' => $draft->type, 'status' => 'Approved', 'revision_number' => 2,
+        ]);
+
+        $foreignCompany = Company::factory()->create();
+        $foreign = User::factory()->create(['company_id' => $foreignCompany->id, 'branch_id' => null]);
+        $this->useCompanyContext($foreign);
+
+        try {
+            $service->submit($draft->id, $foreign->id);
+            $this->fail('submit oleh aktor company lain harus AuthorizationException.');
+        } catch (\Illuminate\Auth\Access\AuthorizationException) {
+            $this->assertSame('Draft', $draft->fresh()->status);
+        }
+
+        try {
+            $service->supersede($old->id, $draft->id, $foreign->id);
+            $this->fail('supersede oleh aktor company lain harus AuthorizationException.');
+        } catch (\Illuminate\Auth\Access\AuthorizationException) {
+            $this->assertSame('Approved', $old->fresh()->status);
+        }
+
+        // Aktor se-company lolos pada jalur service langsung yang sama.
+        $insider = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $this->useCompanyContext($insider);
+
+        $submitted = $service->submit($draft->id, $insider->id);
+        $this->assertSame('Submitted', $submitted->status);
+    }
+
+    public function test_direct_transition_without_context_actor_is_rejected(): void
+    {
+        $service = app(DocumentAttachmentService::class);
+        $draft = DocumentAttachment::factory()->create(['status' => 'Draft']);
+        $actor = User::factory()->create(['company_id' => $draft->company_id]);
+
+        // Tanpa aktor konteks (konteks kosong, tidak ada auth user):
+        // aksi user-facing di service wajib ditolak.
+        app(\App\Domains\Platform\Support\CompanyContext::class)->set(null, null, null);
+
+        $this->expectException(\Illuminate\Auth\Access\AuthorizationException::class);
+        $service->submit($draft->id, $actor->id);
     }
 
     public function test_revision_tuple_is_unique_per_attachable_and_type(): void

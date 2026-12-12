@@ -121,7 +121,10 @@ class MaterialTest extends TestCase
         $material = Material::factory()->create([
             'company_id' => $company->id, 'branch_id' => $branch->id, 'is_critical' => false,
         ]);
-        $engineering = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        // Engineering level-company (branch_id null) sah untuk material
+        // branch-spesifik lewat withinScope; identitasnya tidak boleh
+        // hilang hanya karena runWith memakai scope branch material.
+        $engineering = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
         $engineering->assignRole('Engineering');
         $engineering->givePermissionTo('master.materials.set_criticality');
 
