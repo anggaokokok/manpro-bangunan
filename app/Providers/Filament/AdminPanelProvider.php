@@ -9,6 +9,7 @@ use App\Domains\Contract\Filament\Resources\TenderBidResource;
 use App\Domains\Contract\Filament\Resources\TenderClarificationResource;
 use App\Domains\Contract\Filament\Resources\TenderResource;
 use App\Domains\Documents\Filament\Resources\DocumentAttachmentResource;
+use App\Domains\Documents\Filament\Resources\DocumentRegisterResource;
 use App\Domains\Engineering\Filament\Resources\RabItemResource;
 use App\Domains\Engineering\Filament\Resources\RabRevisionResource;
 use App\Domains\Engineering\Filament\Resources\ScheduleCurvePointResource;
@@ -77,6 +78,7 @@ class AdminPanelProvider extends PanelProvider
                 DocumentNumberTemplateResource::class,
                 ProjectPeriodResource::class,
                 DocumentAttachmentResource::class,
+                DocumentRegisterResource::class,
                 ApprovalRequestResource::class,
                 ApprovalChainConfigResource::class,
                 ApprovalDelegationResource::class,
