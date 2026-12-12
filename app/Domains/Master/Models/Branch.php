@@ -2,6 +2,7 @@
 
 namespace App\Domains\Master\Models;
 
+use App\Domains\Platform\Audit\Support\HasAuditLog;
 use App\Domains\Platform\Support\HasCompanyBranch;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -10,7 +11,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Branch extends Model
 {
-    use HasCompanyBranch, HasFactory, SoftDeletes;
+    use HasAuditLog, HasCompanyBranch, HasFactory, SoftDeletes;
 
     /**
      * Branch itu sendiri tidak difilter cabang; trait hanya mengisi

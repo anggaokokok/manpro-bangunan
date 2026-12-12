@@ -10,6 +10,8 @@ use App\Domains\Master\Policies\BranchPolicy;
 use App\Domains\Master\Policies\CompanyPolicy;
 use App\Domains\Master\Policies\RolePolicy;
 use App\Domains\Master\Policies\UserPolicy;
+use App\Domains\Platform\Audit\Models\AuditLog;
+use App\Domains\Platform\Audit\Policies\AuditLogPolicy;
 use App\Domains\Platform\Support\CompanyContext;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
@@ -33,6 +35,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(Branch::class, BranchPolicy::class);
         Gate::policy(User::class, UserPolicy::class);
         Gate::policy(Role::class, RolePolicy::class);
+        Gate::policy(AuditLog::class, AuditLogPolicy::class);
 
         Gate::before(function (mixed $user, string $ability): ?bool {
             if ($user instanceof User

@@ -2,6 +2,7 @@
 
 namespace App\Domains\Master\Models;
 
+use App\Domains\Platform\Audit\Support\HasAuditLog;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -9,7 +10,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Company extends Model
 {
-    use HasFactory, SoftDeletes;
+    use HasAuditLog, HasFactory, SoftDeletes;
 
     /**
      * The attributes that are mass assignable.
