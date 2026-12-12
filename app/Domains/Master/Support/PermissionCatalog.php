@@ -106,6 +106,7 @@ class PermissionCatalog
             'engineering.schedule-allocations.create',
             'engineering.schedule-allocations.update',
             'engineering.schedule-allocations.delete',
+            'engineering.schedule-curves.view',
         ];
     }
 }

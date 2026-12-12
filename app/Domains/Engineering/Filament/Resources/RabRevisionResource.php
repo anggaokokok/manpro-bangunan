@@ -6,6 +6,7 @@ use App\Domains\Engineering\Filament\Resources\Pages\CreateRabRevision;
 use App\Domains\Engineering\Filament\Resources\Pages\ListRabRevisions;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Engineering\Services\RabRevisionService;
+use App\Domains\Engineering\Services\ScheduleCurveService;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use DomainException;
@@ -39,7 +40,9 @@ use Illuminate\Validation\ValidationException;
  * memiliki method pengubah revisi, dan aksi hapus revisi tidak
  * disediakan. Aksi tabel submit_approval (Task 6) mengajukan
  * revisi Draft/Rejected ke ApprovalService; tidak ada aksi
- * approve/reject di resource ini. Status serta total
+ * approve/reject di resource ini. Aksi generate_curve (Task 10)
+ * membuat snapshot kurva-S rencana revisi Approved lewat
+ * ScheduleCurveService::generateForRevision. Status serta total
  * nominal/bobot hanya ditampilkan read-only.
  */
 class RabRevisionResource extends Resource
@@ -232,6 +235,37 @@ class RabRevisionResource extends Resource
                             static fn (): mixed => app(RabRevisionService::class)
                                 ->submitForApproval((int) $record->getKey(), $actor),
                             'Revisi RAB berhasil diajukan untuk persetujuan.',
+                            'Anda tidak berhak mengajukan revisi ini.',
+                        );
+                    }),
+                Action::make('generate_curve')
+                    ->label('Buat kurva-S')
+                    ->color('primary')
+                    ->requiresConfirmation()
+                    ->visible(static function (RabRevision $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User
+                            && $record->status === RabRevision::STATUS_APPROVED
+                            && static::withinStrictScope($user, $record);
+                    })
+                    ->action(static function (RabRevision $record): void {
+                        $actor = auth()->user();
+
+                        // Visible hanya bila Approved dan actor
+                        // strict-scope; service memeriksa ulang
+                        // scope strict dan status Approved.
+                        if (! $actor instanceof User
+                            || $record->status !== RabRevision::STATUS_APPROVED
+                            || ! static::withinStrictScope($actor, $record)) {
+                            abort(403);
+                        }
+
+                        static::runTransition(
+                            static fn (): mixed => app(ScheduleCurveService::class)
+                                ->generateForRevision((int) $record->getKey(), $actor),
+                            'Kurva-S rencana berhasil dibuat.',
+                            'Anda tidak berhak membuat kurva-S revisi ini.',
                         );
                     }),
             ])
@@ -241,10 +275,34 @@ class RabRevisionResource extends Resource
     }
 
     /**
+     * Scope strict terhadap revisi mengikuti semantik
+     * ChecksCompanyBranch::withinScope: aktor platform lolos,
+     * company wajib sama, aktor branch-null lolos, selain itu
+     * branch wajib sama (record branch-null ditolak untuk aktor
+     * terikat cabang).
+     */
+    private static function withinStrictScope(User $user, RabRevision $record): bool
+    {
+        if ($user->company_id === null) {
+            return true;
+        }
+
+        if ((int) $user->company_id !== (int) $record->company_id) {
+            return false;
+        }
+
+        if ($user->branch_id === null) {
+            return true;
+        }
+
+        return (int) $user->branch_id === (int) $record->branch_id;
+    }
+
+    /**
      * Jalankan transisi service dan laporkan hasilnya sebagai
      * notifikasi (pola DocumentAttachmentResource::runTransition).
      */
-    private static function runTransition(callable $transition, string $successMessage): void
+    private static function runTransition(callable $transition, string $successMessage, string $authorizationMessage): void
     {
         try {
             $transition();
@@ -264,7 +322,7 @@ class RabRevisionResource extends Resource
                 ->send();
         } catch (AuthorizationException) {
             Notification::make()
-                ->title('Anda tidak berhak mengajukan revisi ini.')
+                ->title($authorizationMessage)
                 ->danger()
                 ->send();
         }

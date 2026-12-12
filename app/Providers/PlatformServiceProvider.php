@@ -21,12 +21,14 @@ use App\Domains\Documents\Policies\DocumentAttachmentPolicy;
 use App\Domains\Engineering\Approvals\RabRevisionApprovalHandler;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
+use App\Domains\Engineering\Models\ScheduleCurvePoint;
 use App\Domains\Engineering\Models\ScheduleMilestone;
 use App\Domains\Engineering\Models\ScheduleTask;
 use App\Domains\Engineering\Models\ScheduleTaskDependency;
 use App\Domains\Engineering\Models\ScheduleTaskRabAllocation;
 use App\Domains\Engineering\Policies\RabItemPolicy;
 use App\Domains\Engineering\Policies\RabRevisionPolicy;
+use App\Domains\Engineering\Policies\ScheduleCurvePointPolicy;
 use App\Domains\Engineering\Policies\ScheduleMilestonePolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskDependencyPolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskPolicy;
@@ -98,6 +100,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ScheduleMilestone::class, ScheduleMilestonePolicy::class);
         Gate::policy(ScheduleTaskDependency::class, ScheduleTaskDependencyPolicy::class);
         Gate::policy(ScheduleTaskRabAllocation::class, ScheduleTaskRabAllocationPolicy::class);
+        Gate::policy(ScheduleCurvePoint::class, ScheduleCurvePointPolicy::class);
 
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,

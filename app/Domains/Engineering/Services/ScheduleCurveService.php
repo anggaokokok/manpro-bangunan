@@ -3,14 +3,19 @@
 namespace App\Domains\Engineering\Services;
 
 use App\Domains\Engineering\Models\RabItem;
+use App\Domains\Engineering\Models\RabRevision;
+use App\Domains\Engineering\Models\ScheduleCurvePoint;
 use App\Domains\Engineering\Models\ScheduleTask;
 use App\Domains\Engineering\Models\ScheduleTaskRabAllocation;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\CompanyContext;
+use DateTimeImmutable;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -51,6 +56,17 @@ use Illuminate\Validation\ValidationException;
  *   Task 8), sehingga bobot pada task batal tidak pernah
  *   boleh bertambah/berubah. removeAllocation tetap boleh
  *   sebagai pembersihan baris existing dalam scope.
+ * - Kurva-S rencana (Task 10) adalah snapshot per RabRevision:
+ *   generateForRevision mensyaratkan revisi Approved dan
+ *   alokasi live-set Planned setiap item lengkap sama persis
+ *   dengan bobot itemnya, lalu menyebar bobot alokasi LINEAR
+ *   per hari kalender atas tanggal RENCANA task (bukan
+ *   tanggal CPM). Snapshot ditulis massal lewat query set
+ *   dalam satu transaksi (regenerasi hanya menyentuh baris
+ *   revisi itu sendiri) dan diaudit tepat satu baris
+ *   curve_generated pada RabRevision — bukan satu audit per
+ *   titik. curveForRevision adalah baca read-only murni tanpa
+ *   aktor (pengecualian C-06, pola CpmService::calculate).
  */
 class ScheduleCurveService
 {
@@ -58,6 +74,7 @@ class ScheduleCurveService
 
     public function __construct(
         private readonly CompanyContext $companyContext,
+        private readonly AuditLogger $auditLogger,
     ) {}
 
     /**
@@ -175,7 +192,10 @@ class ScheduleCurveService
 
     /**
      * Jumlah seluruh alokasi sebuah item (bcmath skala 4),
-     * '0.0000' bila belum ada alokasi.
+     * '0.0000' bila belum ada alokasi. Termasuk alokasi yang
+     * menempel pada task yang kini Cancelled/terarsip — kurva-S
+     * memakai penjumlahan live-set Planned-nya sendiri (lihat
+     * generateForRevision).
      *
      * Read-only murni tanpa aktor: pengecualian C-06 yang sah
      * sesuai signature brief (pola CpmService::calculate Task 8);
@@ -184,6 +204,302 @@ class ScheduleCurveService
     public function allocatedWeightForItem(int $rabItemId): string
     {
         return $this->sumAllocatedWeightForItem($rabItemId, null);
+    }
+
+    /**
+     * Generate (atau regenerasi) snapshot kurva-S rencana milik
+     * satu RabRevision: revisi wajib Approved dan alokasi setiap
+     * item wajib lengkap sama persis dengan weight_percent item
+     * (bcmath skala 4) — selain itu exception domain dan TIDAK ada
+     * baris yang dibuat/ditimpa (fail-closed; snapshot lama utuh
+     * karena seluruh penulisan dalam satu transaksi).
+     *
+     * Distribusi linear per hari kalender atas tanggal rencana
+     * task (planned_start_date..planned_end_date inklusif):
+     * kontribusi harian = bcdiv(bobot alokasi, durasi, 6); baris
+     * dibuat untuk SETIAP tanggal dari tanggal rencana terawal
+     * sampai terakhır di antara task teralokasi (tanggal tanpa
+     * kontribusi: daily 0.000000, kumulatif tetap); residual
+     * pemotongan 6dp ditambahkan pada baris tanggal terakhir
+     * sehingga kumulatif terakhir persis 100.000000.
+     *
+     * Hanya alokasi pada task Planned yang tidak terarsip dan
+     * masih tertaut ke revisi ini yang dihitung (live-set
+     * Task 8): alokasi yang menempel pada task yang kemudian
+     * Cancelled membuat kelengkapan gagal sampai alokasi itu
+     * dihapus/dipindah — tidak dihitung diam-diam.
+     * Regenerasi menghapus baris kurva revisi itu saja lewat
+     * query set lalu menulis ulang dalam satu transaksi; baris
+     * revisi lain tidak disentuh. Tepat satu baris audit manual
+     * curve_generated pada RabRevision per generate.
+     *
+     * @return Collection<int, ScheduleCurvePoint> Titik kurva urut tanggal
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict revisi
+     * @throws DomainException RAB_REVISION_NOT_APPROVED Bila revisi bukan Approved; SCHEDULE_ALLOCATION_INCOMPLETE Bila alokasi live-set belum lengkap sama persis per item (termasuk total bobot revisi != 100.0000); SCHEDULE_TASK_INVALID_DATES Bila tanggal rencana task terbalik/kosong
+     */
+    public function generateForRevision(int $rabRevisionId, User $actor): Collection
+    {
+        $revision = $this->findRevision($rabRevisionId);
+        $this->assertWithinStrictScope($actor, $revision);
+        $this->assertApproved($revision);
+
+        return $this->companyContext->runWith(
+            (int) $revision->company_id,
+            $revision->branch_id !== null ? (int) $revision->branch_id : null,
+            (int) $actor->getAuthIdentifier(),
+            function () use ($rabRevisionId, $actor): Collection {
+                return DB::transaction(function () use ($rabRevisionId, $actor): Collection {
+                    /** @var RabRevision $locked */
+                    $locked = RabRevision::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->whereKey($rabRevisionId)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+                    $this->assertApproved($locked);
+
+                    $rows = $this->buildCurveRows($locked);
+                    $existingCount = ScheduleCurvePoint::query()
+                        ->where('rab_revision_id', $rabRevisionId)
+                        ->count();
+
+                    // Query set (bukan per-record): satu-satunya penghapus
+                    // sah snapshot — tidak memicu listener immutable.
+                    ScheduleCurvePoint::query()
+                        ->where('rab_revision_id', $rabRevisionId)
+                        ->delete();
+
+                    $now = now()->format('Y-m-d H:i:s');
+                    $insertRows = [];
+
+                    foreach ($rows as $row) {
+                        $insertRows[] = [...$row, 'created_at' => $now, 'updated_at' => $now];
+                    }
+
+                    ScheduleCurvePoint::query()->insert($insertRows);
+
+                    $this->auditLogger->log(
+                        'curve_generated',
+                        RabRevision::class,
+                        $rabRevisionId,
+                        ['point_count' => $existingCount],
+                        [
+                            'point_count' => count($rows),
+                            'first_curve_date' => $rows[0]['curve_date'],
+                            'last_curve_date' => $rows[count($rows) - 1]['curve_date'],
+                            'cumulative_weight_percent' => '100.000000',
+                        ],
+                        (int) $actor->getAuthIdentifier(),
+                    );
+
+                    return $this->curveForRevision($rabRevisionId);
+                });
+            },
+        );
+    }
+
+    /**
+     * Titik kurva-S tersimpan milik satu revisi, urut tanggal.
+     * Koleksi kosong bila kurva revisi itu belum pernah dibuat.
+     *
+     * Read-only murni tanpa aktor: pengecualian C-06 yang sah
+     * sesuai signature brief (pola CpmService::calculate Task 8);
+     * otorisasi ditegakkan pemanggil/resource, bukan di sini.
+     *
+     * @return Collection<int, ScheduleCurvePoint>
+     */
+    public function curveForRevision(int $rabRevisionId): Collection
+    {
+        return ScheduleCurvePoint::query()
+            ->withoutGlobalScopes()
+            ->where('rab_revision_id', $rabRevisionId)
+            ->orderBy('curve_date')
+            ->get();
+    }
+
+    /**
+     * Susun baris snapshot kurva revisi dari alokasi live-set
+     * (task Planned, tidak terarsip) atas tanggal rencana task.
+     * Melempar SCHEDULE_ALLOCATION_INCOMPLETE sebelum baris
+     * apa pun ditulis bila ada item yang alokasi live-set-nya
+     * tidak sama persis dengan bobot item, atau total bobot
+     * revisi bukan 100.0000.
+     *
+     * @return list<array{company_id: int, branch_id: int|null, project_id: int, rab_revision_id: int, curve_date: string, daily_weight_percent: string, cumulative_weight_percent: string}>
+     *
+     * @throws DomainException SCHEDULE_ALLOCATION_INCOMPLETE | SCHEDULE_TASK_INVALID_DATES
+     */
+    private function buildCurveRows(RabRevision $revision): array
+    {
+        $items = RabItem::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('rab_revision_id', (int) $revision->id)
+            ->orderBy('id')
+            ->get();
+
+        if ($items->isEmpty()) {
+            throw new DomainException('SCHEDULE_ALLOCATION_INCOMPLETE');
+        }
+
+        $allocations = ScheduleTaskRabAllocation::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->whereIn('rab_item_id', $items->modelKeys())
+            ->get();
+
+        $tasksById = ScheduleTask::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->whereIn('id', $allocations->pluck('schedule_task_id')->unique())
+            ->get()
+            ->keyBy('id');
+
+        // Live-set kurva revisi ini: task Planned, tidak terarsip,
+        // dan masih tertaut ke revisi ini (pointer rab_revision_id
+        // task dapat berubah lewat updateTask sesudah alokasi
+        // dibuat — task yang kini menunjuk revisi lain/null tidak
+        // lagi bagian kurva revisi ini dan membuat kelengkapan
+        // gagal, bukan dihitung diam-diam).
+        $liveAllocations = $allocations->filter(
+            static fn (ScheduleTaskRabAllocation $allocation): bool => isset($tasksById[(int) $allocation->schedule_task_id])
+                && $tasksById[(int) $allocation->schedule_task_id]->status === ScheduleTask::STATUS_PLANNED
+                && (int) $tasksById[(int) $allocation->schedule_task_id]->rab_revision_id === (int) $revision->id,
+        );
+
+        $this->assertLiveAllocationsComplete($items, $liveAllocations);
+
+        return $this->distributeLinearDailyWeights($revision, $liveAllocations, $tasksById);
+    }
+
+    /**
+     * @param  Collection<int, RabItem>  $items
+     * @param  Collection<int, ScheduleTaskRabAllocation>  $liveAllocations
+     *
+     * @throws DomainException SCHEDULE_ALLOCATION_INCOMPLETE
+     */
+    private function assertLiveAllocationsComplete(Collection $items, Collection $liveAllocations): void
+    {
+        $liveByItem = [];
+
+        foreach ($liveAllocations as $allocation) {
+            $itemId = (int) $allocation->rab_item_id;
+            $liveByItem[$itemId] = bcadd($liveByItem[$itemId] ?? '0.0000', bcadd((string) $allocation->allocated_weight_percent, '0', 4), 4);
+        }
+
+        $totalWeight = '0.0000';
+
+        foreach ($items as $item) {
+            $itemWeight = bcadd((string) $item->weight_percent, '0', 4);
+            $totalWeight = bcadd($totalWeight, $itemWeight, 4);
+
+            if (bccomp($liveByItem[(int) $item->id] ?? '0.0000', $itemWeight, 4) !== 0) {
+                throw new DomainException('SCHEDULE_ALLOCATION_INCOMPLETE');
+            }
+        }
+
+        if (bccomp($totalWeight, '100.0000', 4) !== 0) {
+            throw new DomainException('SCHEDULE_ALLOCATION_INCOMPLETE');
+        }
+    }
+
+    /**
+     * Sebar bobot alokasi tiap task linear per hari kalender atas
+     * tanggal rencana inklusif, lalu materialisasi satu baris per
+     * tanggal pada rentang terawal..terakhır (tanggal tanpa
+     * kontribusi: daily 0.000000). Residual pemotongan 6dp
+     * ditambahkan pada baris tanggal terakhir.
+     *
+     * @param  Collection<int, ScheduleTaskRabAllocation>  $liveAllocations
+     * @param  Collection<int|string, ScheduleTask>  $tasksById
+     * @return list<array{company_id: int, branch_id: int|null, project_id: int, rab_revision_id: int, curve_date: string, daily_weight_percent: string, cumulative_weight_percent: string}>
+     *
+     * @throws DomainException SCHEDULE_TASK_INVALID_DATES
+     */
+    private function distributeLinearDailyWeights(RabRevision $revision, Collection $liveAllocations, Collection $tasksById): array
+    {
+        $dailyByDate = [];
+        $firstDate = null;
+        $lastDate = null;
+
+        foreach ($liveAllocations as $allocation) {
+            $task = $tasksById[(int) $allocation->schedule_task_id];
+            $start = $task->planned_start_date?->format('Y-m-d');
+            $end = $task->planned_end_date?->format('Y-m-d');
+
+            if ($start === null || $end === null) {
+                throw new DomainException('SCHEDULE_TASK_INVALID_DATES');
+            }
+
+            $durationDays = $this->inclusiveDurationDays($start, $end);
+
+            if ($durationDays < 1) {
+                throw new DomainException('SCHEDULE_TASK_INVALID_DATES');
+            }
+
+            $daily = bcdiv(bcadd((string) $allocation->allocated_weight_percent, '0', 4), (string) $durationDays, 6);
+            $firstDate = $firstDate === null || $start < $firstDate ? $start : $firstDate;
+            $lastDate = $lastDate === null || $end > $lastDate ? $end : $lastDate;
+
+            for ($offset = 0; $offset < $durationDays; $offset++) {
+                $date = (new DateTimeImmutable($start))->modify(sprintf('%+d days', $offset))->format('Y-m-d');
+                $dailyByDate[$date] = bcadd($dailyByDate[$date] ?? '0.000000', $daily, 6);
+            }
+        }
+
+        $rows = [];
+        $cumulative = '0.000000';
+        $date = new DateTimeImmutable($firstDate);
+
+        while (true) {
+            $dateString = $date->format('Y-m-d');
+            $daily = $dailyByDate[$dateString] ?? '0.000000';
+            $cumulative = bcadd($cumulative, $daily, 6);
+            $rows[] = [
+                'company_id' => (int) $revision->company_id,
+                'branch_id' => $revision->branch_id !== null ? (int) $revision->branch_id : null,
+                'project_id' => (int) $revision->project_id,
+                'rab_revision_id' => (int) $revision->id,
+                'curve_date' => $dateString,
+                'daily_weight_percent' => $daily,
+                'cumulative_weight_percent' => $cumulative,
+            ];
+
+            if ($dateString === $lastDate) {
+                break;
+            }
+
+            $date = $date->modify('+1 day');
+        }
+
+        // Total bobot revisi sudah dipastikan tepat 100.0000 oleh
+        // assertLiveAllocationsComplete, jadi residualnya murni
+        // pemotongan bcdiv skala 6.
+        $residual = bcsub('100.000000', $cumulative, 6);
+        $lastIndex = count($rows) - 1;
+        $rows[$lastIndex]['daily_weight_percent'] = bcadd($rows[$lastIndex]['daily_weight_percent'], $residual, 6);
+        $rows[$lastIndex]['cumulative_weight_percent'] = bcadd($rows[$lastIndex]['cumulative_weight_percent'], $residual, 6);
+
+        return $rows;
+    }
+
+    private function inclusiveDurationDays(string $start, string $end): int
+    {
+        $diff = (new DateTimeImmutable($start))->diff(new DateTimeImmutable($end));
+        $days = (int) $diff->format('%a');
+
+        return ($diff->invert === 1 ? -$days : $days) + 1;
+    }
+
+    /**
+     * @throws DomainException RAB_REVISION_NOT_APPROVED
+     */
+    private function assertApproved(RabRevision $revision): void
+    {
+        if ($revision->status !== RabRevision::STATUS_APPROVED) {
+            throw new DomainException('RAB_REVISION_NOT_APPROVED');
+        }
     }
 
     private function assertSameRevisionAndProject(ScheduleTask $task, RabItem $item): void
@@ -277,6 +593,16 @@ class ScheduleCurveService
         }
 
         return $normalized;
+    }
+
+    private function findRevision(int $revisionId): RabRevision
+    {
+        // Lookup tanpa global scope konteks ambient: keputusan
+        // scope diambil withinScope terhadap aktor eksplisit.
+        return RabRevision::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($revisionId);
     }
 
     private function findTask(int $taskId): ScheduleTask
