@@ -144,6 +144,15 @@ class PermissionCatalog
             'procurement.material-approvals.view',
             'procurement.material-approvals.create',
             'procurement.material-approvals.update',
+            // Procurement (Task 3): hanya permission yang permukaannya
+            // ada di resource PO — view (list/edit Draft), create
+            // (halaman create lewat service), update (edit Draft;
+            // mulai Task 4 juga gerbang aksi issue/cancel).
+            // `delete` sengaja TIDAK di-seed: tidak ada permukaan
+            // hapus PO (arsip dokumen memakai cancel).
+            'procurement.purchase-orders.view',
+            'procurement.purchase-orders.create',
+            'procurement.purchase-orders.update',
         ];
     }
 }

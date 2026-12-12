@@ -43,6 +43,7 @@ use App\Domains\Platform\Http\Middleware\SetCompanyContext;
 use App\Domains\Platform\Numbering\Filament\Resources\DocumentNumberTemplateResource;
 use App\Domains\Platform\Periods\Filament\Resources\ProjectPeriodResource;
 use App\Domains\Procurement\Filament\Resources\MaterialApprovalResource;
+use App\Domains\Procurement\Filament\Resources\PurchaseOrderResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseRequestResource;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -115,6 +116,7 @@ class AdminPanelProvider extends PanelProvider
                 TechnicalSpecificationResource::class,
                 PurchaseRequestResource::class,
                 MaterialApprovalResource::class,
+                PurchaseOrderResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
