@@ -4,6 +4,7 @@ namespace Tests\Feature\Documents;
 
 use App\Domains\Documents\Exceptions\InvalidDocumentAttachmentStatusException;
 use App\Domains\Documents\Filament\Resources\Pages\CreateDocumentAttachment;
+use App\Domains\Documents\Filament\Resources\Pages\EditDocumentAttachment;
 use App\Domains\Documents\Filament\Resources\Pages\ListDocumentAttachments;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Services\DocumentAttachmentService;
@@ -368,5 +369,38 @@ class DocumentAttachmentTest extends TestCase
         // File temp mentah Filament tidak tertinggal: satu-satunya objek
         // di disk s3 adalah kunci kanonis hasil storeFile.
         $this->assertSame([$attachment->file_path], Storage::disk('s3')->allFiles());
+    }
+
+    public function test_filament_edit_by_branch_bound_actor_keeps_company_level_scope_on_branch_null_attachment(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $attachment = DocumentAttachment::factory()->create([
+            'company_id' => $company->id,
+            'branch_id' => null,
+            'title' => 'Judul lama',
+            'status' => 'Draft',
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        // Baris level-company (branch null) sah terlihat/diedit aktor
+        // terikat cabang (policy withinScope), tetapi edit tidak boleh
+        // mempersempit scope-nya hanya karena aktor punya cabang.
+        $this->assertTrue($actor->can('update', $attachment));
+
+        Livewire::test(EditDocumentAttachment::class, ['record' => $attachment->getRouteKey()])
+            ->fillForm(['title' => 'Judul baru'])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $attachment->refresh();
+
+        $this->assertSame('Judul baru', $attachment->title);
+        $this->assertNull($attachment->branch_id);
+        $this->assertSame($company->id, (int) $attachment->company_id);
     }
 }
