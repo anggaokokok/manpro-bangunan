@@ -74,6 +74,8 @@ use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
 use App\Domains\Procurement\Models\StockMovement;
+use App\Domains\Procurement\Models\StockOpname;
+use App\Domains\Procurement\Models\StockOpnameLine;
 use App\Domains\Procurement\Policies\GoodsReceiptLinePolicy;
 use App\Domains\Procurement\Policies\GoodsReceiptPolicy;
 use App\Domains\Procurement\Policies\MaterialApprovalPolicy;
@@ -82,6 +84,8 @@ use App\Domains\Procurement\Policies\PurchaseOrderPolicy;
 use App\Domains\Procurement\Policies\PurchaseRequestLinePolicy;
 use App\Domains\Procurement\Policies\PurchaseRequestPolicy;
 use App\Domains\Procurement\Policies\StockMovementPolicy;
+use App\Domains\Procurement\Policies\StockOpnameLinePolicy;
+use App\Domains\Procurement\Policies\StockOpnamePolicy;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
@@ -138,6 +142,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(StockMovement::class, StockMovementPolicy::class);
         Gate::policy(GoodsReceipt::class, GoodsReceiptPolicy::class);
         Gate::policy(GoodsReceiptLine::class, GoodsReceiptLinePolicy::class);
+        Gate::policy(StockOpname::class, StockOpnamePolicy::class);
+        Gate::policy(StockOpnameLine::class, StockOpnameLinePolicy::class);
 
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,

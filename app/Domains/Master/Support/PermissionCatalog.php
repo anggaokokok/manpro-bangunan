@@ -170,6 +170,16 @@ class PermissionCatalog
             'procurement.goods-receipts.view',
             'procurement.goods-receipts.create',
             'procurement.goods-receipts.update',
+            // Procurement (Task 8): hanya permission yang permukaannya
+            // ada di resource opname gudang — view (list/view), create
+            // (halaman create lewat service), update (edit baris Draft
+            // + aksi finalize). `delete` sengaja TIDAK di-seed: tidak
+            // ada permukaan hapus opname. Aksi finalize digerbang
+            // permission update + scope strict service/policy (pola
+            // transmittal), bukan permission baru.
+            'procurement.stock-opnames.view',
+            'procurement.stock-opnames.create',
+            'procurement.stock-opnames.update',
         ];
     }
 }
