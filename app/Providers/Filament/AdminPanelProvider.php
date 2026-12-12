@@ -45,6 +45,7 @@ use App\Domains\Platform\Periods\Filament\Resources\ProjectPeriodResource;
 use App\Domains\Procurement\Filament\Resources\MaterialApprovalResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseOrderResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseRequestResource;
+use App\Domains\Procurement\Filament\Resources\StockMovementResource;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -117,6 +118,7 @@ class AdminPanelProvider extends PanelProvider
                 PurchaseRequestResource::class,
                 MaterialApprovalResource::class,
                 PurchaseOrderResource::class,
+                StockMovementResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

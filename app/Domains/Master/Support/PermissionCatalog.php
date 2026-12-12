@@ -153,6 +153,13 @@ class PermissionCatalog
             'procurement.purchase-orders.view',
             'procurement.purchase-orders.create',
             'procurement.purchase-orders.update',
+            // Procurement (Task 6): hanya permission yang permukaannya
+            // ada di resource ledger stok — view (list/view),
+            // create (halaman create keluar manual lewat service).
+            // `update`/`delete` sengaja TIDAK di-seed: ledger
+            // append-only tidak punya jalur ubah/hapus.
+            'procurement.stock-movements.view',
+            'procurement.stock-movements.create',
         ];
     }
 }
