@@ -200,6 +200,25 @@ Kedelapan keputusan berikut bersifat mengikat. Mengubah salah satunya setelah im
 - Ini adalah fondasi data multi-cabang, **bukan** SaaS billing: tidak ada langganan, kuota tenant, atau registrasi publik.
 - Penomoran dokumen, RBAC, dan laporan dirancang sadar-`company_id` sejak awal (lihat §5.6).
 
+#### Semantik `branch_id` null: baca lenient, putus strict (keputusan final review Tahap 1)
+
+Objek dengan `branch_id = null` adalah objek **level-company**, bukan objek tanpa cabang yang bebas diputuskan siapa pun. Keputusan sadar (ruling Important-1, dikodifikasi dari perilaku existing fondasi Tahap 1 — *visibility lenient, decision strict* — bukan inkonsistensi tak disengaja):
+
+| Objek | Aktor | Baca (sesuai permission) | Putus / approve (keputusan final) |
+|---|---|---|---|
+| `branch_id = null` (level-company) | Platform (`company_id = null`) | Ya | Ya |
+| `branch_id = null` (level-company) | Se-company, `branch_id = null` (level-company) | Ya | Ya |
+| `branch_id = null` (level-company) | Se-company, terikat cabang | Ya | **Tidak** |
+| `branch_id = null` (level-company) | Company lain | Tidak | Tidak |
+| `branch_id = X` (branch-spesifik) | Platform (`company_id = null`) | Ya | Ya |
+| `branch_id = X` (branch-spesifik) | Se-company, `branch_id = null` | Ya | Ya |
+| `branch_id = X` (branch-spesifik) | Se-company, `branch_id = X` | Ya | Ya |
+| `branch_id = X` (branch-spesifik) | Se-company, `branch_id = Y` | Tidak | Tidak |
+| `branch_id = X` (branch-spesifik) | Company lain | Tidak | Tidak |
+
+- Isolasi company selalu berlaku penuh pada kedua dimensi (baca dan putus); permission tetap wajib selain scope.
+- Jalur keputusan approval menilai scope putus secara strict (mis. `ChecksCompanyBranch::withinScope` di ApprovalService) sebelum keputusan final diterapkan ke subjeknya, sedangkan visibilitas daftar/detail memakai predikat baca yang lenient untuk objek level-company.
+
 ### 5.3 RBAC dan approval workflow yang dapat dikonfigurasi
 
 - Otorisasi berbasis peran (RBAC) dengan cakupan proyek: pengguna hanya bertindak pada proyek/cabang yang menjadi tanggung jawabnya.
