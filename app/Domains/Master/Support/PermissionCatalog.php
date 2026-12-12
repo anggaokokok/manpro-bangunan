@@ -220,6 +220,14 @@ class PermissionCatalog
             'field.opname-periods.view',
             'field.opname-periods.create',
             'field.opname-periods.update',
+            // Field (Task 6 Tahap 5): hanya permission yang
+            // permukaannya ada di resource antrean konflik
+            // sinkronisasi — view (list/view) dan update
+            // (aksi resolve). `create` sengaja TIDAK di-seed:
+            // baris konflik hanya lahir dari FieldSyncService
+            // saat sinkron gagal, tidak pernah dari form.
+            'field.sync-conflicts.view',
+            'field.sync-conflicts.update',
         ];
     }
 }

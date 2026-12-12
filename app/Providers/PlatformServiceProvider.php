@@ -43,9 +43,11 @@ use App\Domains\Engineering\Policies\ScheduleTaskPolicy;
 use App\Domains\Engineering\Policies\ScheduleTaskRabAllocationPolicy;
 use App\Domains\Field\Approvals\OpnamePeriodApprovalHandler;
 use App\Domains\Field\Models\DailyReport;
+use App\Domains\Field\Models\FieldSyncConflict;
 use App\Domains\Field\Models\OpnamePeriod;
 use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Field\Policies\DailyReportPolicy;
+use App\Domains\Field\Policies\FieldSyncConflictPolicy;
 use App\Domains\Field\Policies\OpnamePeriodPolicy;
 use App\Domains\Field\Policies\ProgressEntryPolicy;
 use App\Domains\Master\Models\Branch;
@@ -157,6 +159,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(DailyReport::class, DailyReportPolicy::class);
         Gate::policy(ProgressEntry::class, ProgressEntryPolicy::class);
         Gate::policy(OpnamePeriod::class, OpnamePeriodPolicy::class);
+        Gate::policy(FieldSyncConflict::class, FieldSyncConflictPolicy::class);
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),
