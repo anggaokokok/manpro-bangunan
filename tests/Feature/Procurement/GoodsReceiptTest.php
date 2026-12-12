@@ -374,6 +374,27 @@ class GoodsReceiptTest extends TestCase
             'lines' => [['material_id' => $material->id, 'quantity' => '1.0000', 'unit_price' => '1000.00']],
         ], $actor);
         $this->assertSame('Cancelled', $poService->cancel($draft->id, $actor)->status);
+
+        // Ruling Task 8: PO Draft yang sudah dirujuk GoodsReceipt Draft
+        // juga tidak dapat di-cancel (exception sama dengan cabang
+        // Issued) — mencegah GR yatim yang tak pernah bisa confirm.
+        $draftWithReceipt = $poService->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [['material_id' => $material->id, 'quantity' => '5.0000', 'unit_price' => '1000.00']],
+        ], $actor);
+        app(GoodsReceiptService::class)->createDraft([
+            'purchase_order_id' => $draftWithReceipt->id, 'received_date' => '2026-03-10',
+            'lines' => [['purchase_order_line_id' => $draftWithReceipt->lines()->first()->id, 'quantity' => '1.0000']],
+        ], $actor);
+
+        try {
+            $poService->cancel($draftWithReceipt->id, $actor);
+            $this->fail('Cancel PO Draft yang sudah punya penerimaan harus PURCHASE_ORDER_NOT_CANCELLABLE.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_ORDER_NOT_CANCELLABLE', $e->getMessage());
+        }
+        $this->assertSame('Draft', $draftWithReceipt->fresh()->status);
     }
 
     public function test_create_draft_validates_lines_date_quantity_and_scope_strictly(): void

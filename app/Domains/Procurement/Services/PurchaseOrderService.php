@@ -545,10 +545,11 @@ class PurchaseOrderService
     }
 
     /**
-     * Batalkan PO. Dari Draft boleh; dari Issued boleh selama
-     * belum ada GoodsReceipt (Task 7; cek Payable menyusul Task 9
-     * pada method yang sama); dari Completed atau Cancelled
-     * selalu `PURCHASE_ORDER_NOT_CANCELLABLE`. Tepat satu audit
+     * Batalkan PO. Dari Draft maupun Issued boleh selama belum
+     * ada GoodsReceipt (Task 7 untuk Issued, ruling Task 8 untuk
+     * Draft; cek Payable menyusul Task 9 pada method yang sama);
+     * dari Completed atau Cancelled selalu
+     * `PURCHASE_ORDER_NOT_CANCELLABLE`. Tepat satu audit
      * manual `cancelled`.
      *
      * @throws AuthorizationException Bila aktor di luar scope strict header
@@ -712,22 +713,25 @@ class PurchaseOrderService
     }
 
     /**
-     * Aturan cancel bertahap: Draft selalu boleh (pola Task 4);
-     * Issued boleh selama belum ada GoodsReceipt yang merujuk PO
-     * ini (perluasan Task 7 — penerimaan Draft maupun Confirmed
-     * sama-sama mengunci); Completed dan Cancelled selalu
-     * ditolak. Cek Payable (Task 9) hidup pada `cancel()` yang
-     * sama di tasknya.
+     * Aturan cancel bertahap: Draft dan Issued boleh selama
+     * belum ada GoodsReceipt yang merujuk PO ini (per perluasan
+     * Task 7 untuk Issued, diperluas ruling Task 8 untuk Draft —
+     * penerimaan Draft maupun Confirmed sama-sama mengunci,
+     * agar tidak ada GR yatim yang tak pernah bisa confirm);
+     * Completed dan Cancelled selalu ditolak. Cek Payable
+     * (Task 9) hidup pada `cancel()` yang sama di tasknya.
+     * Preseden PROJECT_CLOSED tetap di tangan pemanggil
+     * (`cancel()` memeriksa Closed sebelum method ini, ruling
+     * Task 4).
      *
      * @throws DomainException PURCHASE_ORDER_NOT_CANCELLABLE
      */
     private function assertCancellable(PurchaseOrder $purchaseOrder): void
     {
-        if ($purchaseOrder->status === PurchaseOrder::STATUS_DRAFT) {
-            return;
-        }
+        $cancellableStatus = $purchaseOrder->status === PurchaseOrder::STATUS_DRAFT
+            || $purchaseOrder->status === PurchaseOrder::STATUS_ISSUED;
 
-        if ($purchaseOrder->status === PurchaseOrder::STATUS_ISSUED
+        if ($cancellableStatus
             && ! $this->purchaseOrderHasGoodsReceipt((int) $purchaseOrder->id)) {
             return;
         }
@@ -738,7 +742,7 @@ class PurchaseOrderService
     /**
      * Keberadaan penerimaan tidak terarsip yang merujuk PO ini
      * (Draft maupun Confirmed): keduanya mengunci cancel dari
-     * Issued. Lookup tanpa global scope konteks ambient.
+     * Draft maupun Issued. Lookup tanpa global scope konteks ambient.
      */
     private function purchaseOrderHasGoodsReceipt(int $purchaseOrderId): bool
     {
