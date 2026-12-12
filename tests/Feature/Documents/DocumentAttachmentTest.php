@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Documents;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Documents\Exceptions\InvalidDocumentAttachmentStatusException;
 use App\Domains\Documents\Filament\Resources\Pages\CreateDocumentAttachment;
 use App\Domains\Documents\Filament\Resources\Pages\EditDocumentAttachment;
@@ -14,6 +15,7 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Models\ApprovalRequest;
 use App\Domains\Platform\Approvals\Services\ApprovalConfigService;
 use App\Domains\Platform\Audit\Models\AuditLog;
+use App\Domains\Platform\Numbering\Models\IssuedDocumentNumber;
 use App\Domains\Platform\Support\MissingCompanyContextException;
 use Database\Seeders\RolesPermissionsSeeder;
 use DomainException;
@@ -526,5 +528,181 @@ class DocumentAttachmentTest extends TestCase
         $this->assertSame('Judul baru', $attachment->title);
         $this->assertNull($attachment->branch_id);
         $this->assertSame($company->id, (int) $attachment->company_id);
+    }
+
+    public function test_attach_with_closed_project_target_is_rejected_without_row_or_number(): void
+    {
+        // Backstop service (final review Tahap 3): attach() langsung
+        // dengan projectId proyek Closed wajib ditolak
+        // DomainException PROJECT_CLOSED sebelum alokasi nomor,
+        // walau pemanggil melewati halaman create generik.
+        Storage::fake('s3');
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $closedProject = Project::factory()->create([
+            'company_id' => $company->id, 'status' => Project::STATUS_CLOSED,
+        ]);
+        $uploader = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $this->useCompanyContext($uploader);
+        $service = app(DocumentAttachmentService::class);
+        $key = $service->storeFile(UploadedFile::fake()->create('bukti.pdf', 10, 'application/pdf'), $company->id);
+
+        try {
+            $service->attach(Company::class, $company->id, 'other', $key, $uploader->id, 'PT Contoh', null, null, $closedProject->id);
+            $this->fail('attach() ke proyek Closed harus melempar DomainException PROJECT_CLOSED.');
+        } catch (DomainException $e) {
+            $this->assertSame('PROJECT_CLOSED', $e->getMessage());
+        }
+
+        $this->assertDatabaseCount('document_attachments', 0);
+        $this->assertSame(0, IssuedDocumentNumber::query()->where('document_type', 'ATTACHMENT')->count());
+    }
+
+    public function test_attach_with_cross_company_or_archived_project_target_is_rejected_without_row_or_number(): void
+    {
+        // Backstop service: proyek lintas-company dan proyek
+        // terarsip sama-sama referensi tak valid -> ValidationException
+        // field project_id (pola field type pada attach()), tanpa
+        // baris dan tanpa nomor terbakar. projectId null tetap
+        // perilaku lama: attachment tanpa proyek berhasil dibuat.
+        Storage::fake('s3');
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $otherCompany = Company::factory()->create(['code' => 'LAIN']);
+        $foreignProject = Project::factory()->create([
+            'company_id' => $otherCompany->id, 'status' => Project::STATUS_ACTIVE,
+        ]);
+        $archivedProject = Project::factory()->create([
+            'company_id' => $company->id, 'status' => Project::STATUS_ACTIVE,
+        ]);
+        $archivedProject->delete();
+        $uploader = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $this->useCompanyContext($uploader);
+        $service = app(DocumentAttachmentService::class);
+        $key = $service->storeFile(UploadedFile::fake()->create('bukti.pdf', 10, 'application/pdf'), $company->id);
+
+        foreach ([$foreignProject->id, $archivedProject->id] as $invalidProjectId) {
+            try {
+                $service->attach(Company::class, $company->id, 'other', $key, $uploader->id, 'PT Contoh', null, null, $invalidProjectId);
+                $this->fail('attach() ke proyek lintas-company/terarsip harus ditolak ValidationException project_id.');
+            } catch (ValidationException $e) {
+                $this->assertArrayHasKey('project_id', $e->errors());
+            }
+        }
+
+        $this->assertDatabaseCount('document_attachments', 0);
+        $this->assertSame(0, IssuedDocumentNumber::query()->where('document_type', 'ATTACHMENT')->count());
+
+        $withoutProject = $service->attach(Company::class, $company->id, 'other', $key, $uploader->id, 'PT Contoh');
+        $this->assertNull($withoutProject->project_id);
+    }
+
+    public function test_filament_create_with_closed_project_target_is_rejected_without_row_file_or_number(): void
+    {
+        // Create generik ke proyek Closed: validation error field
+        // project_id dari guard halaman SEBELUM storeFile — 0 baris
+        // baru, disk s3 kosong (tanpa kunci kanonis maupun temp),
+        // dan 0 IssuedDocumentNumber baru untuk tipe ATTACHMENT.
+        $this->seed(RolesPermissionsSeeder::class);
+        Storage::fake('s3');
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $closedProject = Project::factory()->create([
+            'company_id' => $company->id, 'status' => Project::STATUS_CLOSED,
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        Livewire::test(CreateDocumentAttachment::class)
+            ->fillForm([
+                'attachable_type' => Company::class,
+                'attachable_id' => $company->id,
+                'type' => 'other',
+                'title' => 'Bukti proyek tertutup',
+                'project_id' => $closedProject->id,
+                'file' => UploadedFile::fake()->create('bukti.pdf', 10, 'application/pdf'),
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['project_id']);
+
+        $this->assertDatabaseCount('document_attachments', 0);
+        $this->assertSame([], Storage::disk('s3')->allFiles());
+        $this->assertSame(0, IssuedDocumentNumber::query()->where('document_type', 'ATTACHMENT')->count());
+    }
+
+    public function test_filament_create_with_cross_company_or_archived_project_target_is_rejected_without_row_file_or_number(): void
+    {
+        // Create generik ke proyek lintas-company lalu terarsip:
+        // keduanya validation error field project_id dengan bukti
+        // fail-closed yang sama (0 baris, disk kosong, 0 nomor baru).
+        $this->seed(RolesPermissionsSeeder::class);
+        Storage::fake('s3');
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $otherCompany = Company::factory()->create(['code' => 'LAIN']);
+        $foreignProject = Project::factory()->create([
+            'company_id' => $otherCompany->id, 'status' => Project::STATUS_ACTIVE,
+        ]);
+        $archivedProject = Project::factory()->create([
+            'company_id' => $company->id, 'status' => Project::STATUS_ACTIVE,
+        ]);
+        $archivedProject->delete();
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        foreach ([$foreignProject->id, $archivedProject->id] as $invalidProjectId) {
+            Livewire::test(CreateDocumentAttachment::class)
+                ->fillForm([
+                    'attachable_type' => Company::class,
+                    'attachable_id' => $company->id,
+                    'type' => 'other',
+                    'title' => 'Bukti proyek tak valid',
+                    'project_id' => $invalidProjectId,
+                    'file' => UploadedFile::fake()->create('bukti.pdf', 10, 'application/pdf'),
+                ])
+                ->call('create')
+                ->assertHasFormErrors(['project_id']);
+        }
+
+        $this->assertDatabaseCount('document_attachments', 0);
+        $this->assertSame([], Storage::disk('s3')->allFiles());
+        $this->assertSame(0, IssuedDocumentNumber::query()->where('document_type', 'ATTACHMENT')->count());
+    }
+
+    public function test_filament_edit_with_tampered_project_id_keeps_original_target(): void
+    {
+        // Edit generik: payload project_id yang ditamper (di sini ke
+        // proyek Closed) dibuang mutateFormDataBeforeSave — simpan
+        // tetap terjadi untuk field lain, target tersimpan tetap
+        // proyek asal yang terbuka.
+        $this->seed(RolesPermissionsSeeder::class);
+        $company = Company::factory()->create();
+        $openProject = Project::factory()->create([
+            'company_id' => $company->id, 'status' => Project::STATUS_ACTIVE,
+        ]);
+        $closedProject = Project::factory()->create([
+            'company_id' => $company->id, 'status' => Project::STATUS_CLOSED,
+        ]);
+        $attachment = DocumentAttachment::factory()->create([
+            'company_id' => $company->id,
+            'branch_id' => null,
+            'project_id' => $openProject->id,
+            'title' => 'Judul lama',
+            'status' => 'Draft',
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        Livewire::test(EditDocumentAttachment::class, ['record' => $attachment->getRouteKey()])
+            ->fillForm([
+                'title' => 'Judul baru',
+                'project_id' => $closedProject->id,
+            ])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $attachment->refresh();
+
+        $this->assertSame('Judul baru', $attachment->title);
+        $this->assertSame($openProject->id, (int) $attachment->project_id);
     }
 }

@@ -2,11 +2,13 @@
 
 namespace App\Domains\Documents\Services;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Documents\Exceptions\InvalidDocumentAttachmentStatusException;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Numbering\Services\DocumentNumberService;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use App\Domains\Platform\Support\MissingCompanyContextException;
 use DomainException;
@@ -52,6 +54,8 @@ use Illuminate\Validation\ValidationException;
  */
 class DocumentAttachmentService
 {
+    use AssertsProjectNotClosed;
+
     public function __construct(
         private readonly DocumentNumberService $documentNumberService,
         private readonly AuditLogger $auditLogger,
@@ -85,17 +89,18 @@ class DocumentAttachmentService
      * (attachable, type) dengan nomor register dari DocumentNumberService.
      *
      * Validasi berjalan berurutan type -> konteks company -> pola path
-     * kanonis hasil storeFile() untuk company konteks -> alokasi nomor,
-     * sehingga penolakan path tidak membakar nomor dan nomor hanya
+     * kanonis hasil storeFile() untuk company konteks -> guard proyek
+     * target (bila $projectId terisi) -> alokasi nomor, sehingga
+     * penolakan path/proyek tidak membakar nomor dan nomor hanya
      * terbakar bila kegagalan terjadi sesudah alokasi (protokol
      * Task 5/P-12). Tidak ada transaksi luar yang dibuka di sini:
      * alokasi next() commit mandiri, lalu baris dibuat; pemanggil yang
      * membuka transaksi dokumen sendiri bertanggung jawab menempatkan
      * attach() di luar/sebelum transaksi itu.
      *
-     * @throws ValidationException Bila $type di luar DocumentAttachment::TYPES
+     * @throws ValidationException Bila $type di luar DocumentAttachment::TYPES, atau $projectId terisi tetapi proyeknya tidak ditemukan/terarsip atau berbeda company dengan company hasil resolusi (field `project_id`)
      * @throws MissingCompanyContextException Bila CompanyContext tidak memiliki company
-     * @throws DomainException ATTACHMENT_FILE_PATH_INVALID Bila $filePath bukan kunci kanonis storeFile() untuk company konteks
+     * @throws DomainException ATTACHMENT_FILE_PATH_INVALID Bila $filePath bukan kunci kanonis storeFile() untuk company konteks; PROJECT_CLOSED Bila proyek target berstatus Closed
      * @throws \InvalidArgumentException Bila branch tidak ditemukan pada company konteks (dari penomoran)
      */
     public function attach(string $attachableType, int $attachableId, string $type, string $filePath,
@@ -117,6 +122,15 @@ class DocumentAttachmentService
         if (preg_match('#^documents/'.$companyId.'/\d{4}/\d{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9_-]+)?\z#', $filePath) !== 1) {
             throw new DomainException('ATTACHMENT_FILE_PATH_INVALID');
         }
+
+        // Backstop proyek target (final review Tahap 3): $projectId
+        // bebas dari form generik tidak boleh menempelkan bukti baru
+        // pada proyek Closed/tak valid/lintas-company. Pemeriksaan
+        // ini berjalan sebelum alokasi nomor, mengikuti urutan
+        // type -> konteks -> path di atas, sehingga penolakannya
+        // tidak membakar nomor. $projectId null persis perilaku lama
+        // (attachment tanpa proyek).
+        $this->assertProjectTargetUsable($projectId, $companyId);
 
         $resolvedBranchId = $branchId ?? $this->companyContext->branchId();
 
@@ -151,6 +165,45 @@ class DocumentAttachmentService
                 'register_number' => $registerNumber,
             ]),
         );
+    }
+
+    /**
+     * Guard proyek target attach(): proyek yang dituju attachment
+     * baru wajib ada (tidak terarsip) dan se-company dengan company
+     * hasil resolusi konteks/subjek, serta tidak berstatus Closed.
+     *
+     * Publik agar halaman create generik dapat menjalankan guard yang
+     * sama persis SEBELUM storeFile() (fail-closed tanpa objek yatim
+     * atau nomor terbakar), sementara attach() tetap menjaganya
+     * sebagai backstop untuk semua pemanggil lain. $projectId null
+     * berarti attachment tanpa proyek dan selalu lolos (perilaku lama
+     * persis). Lookup tanpa global scope konteks ambient tetapi
+     * mengecualikan terarsip (pola findProjectForWrite service lain);
+     * pemeriksaan Closed memakai trait AssertsProjectNotClosed
+     * existing, bukan salinan logika status.
+     *
+     * @throws ValidationException Bila proyek tidak ditemukan/terarsip atau company proyek berbeda dari $companyId (pola field type pada attach(): referensi tak valid menjadi error field `project_id`)
+     * @throws DomainException PROJECT_CLOSED Bila proyek berstatus Closed
+     */
+    public function assertProjectTargetUsable(?int $projectId, int $companyId): void
+    {
+        if ($projectId === null) {
+            return;
+        }
+
+        /** @var ?Project $project */
+        $project = Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->find($projectId);
+
+        if ($project === null || (int) $project->company_id !== $companyId) {
+            throw ValidationException::withMessages([
+                'project_id' => ['Proyek target tidak valid untuk company ini.'],
+            ]);
+        }
+
+        $this->assertProjectNotClosed($project);
     }
 
     /**

@@ -79,6 +79,16 @@ class CreateDocumentAttachment extends CreateRecord
      * selalu dijalankan dalam konteks hasil resolusi itu (runWith), yang
      * untuk aktor terikat identik dengan CompanyContext middleware panel.
      *
+     * Guard proyek target (final review Tahap 3): sebelum kunci
+     * kanonis lahir, project_id form yang terisi divalidasi dengan
+     * DocumentAttachmentService::assertProjectTargetUsable() yang sama
+     * dengan backstop di attach() — proyek Closed/tak ditemukan/
+     * terarsip/lintas-company menjadi validation error field
+     * `project_id`, bukan file terlanjur tersimpan atau nomor
+     * terbakar. Penolakan bisnis di titik ini juga membersihkan temp
+     * s3 upload (pola finally CreateShopDrawing), sehingga tidak ada
+     * objek yatim yang tertinggal di disk.
+     *
      * @param  array<string, mixed>  $data
      */
     protected function handleRecordCreation(array $data): Model
@@ -99,6 +109,15 @@ class CreateDocumentAttachment extends CreateRecord
         }
 
         $service = app(DocumentAttachmentService::class);
+
+        $targetProjectId = isset($data['project_id']) && trim((string) $data['project_id']) !== ''
+            ? (int) $data['project_id']
+            : null;
+
+        // SEBELUM resolveFilePath(): penolakan target proyek tidak
+        // boleh menyimpan file kanonis atau membakar nomor.
+        $this->assertTargetProjectUsable($data, $service, $companyId, $targetProjectId);
+
         [$filePath, $originalName, $mimeType, $fileSize, $storedTempPath] = $this->resolveFilePath($data, $service, $companyId);
 
         $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
@@ -115,7 +134,7 @@ class CreateDocumentAttachment extends CreateRecord
             isset($data['issuer']) ? (string) $data['issuer'] : null,
             $projectCode,
             $branchId,
-            isset($data['project_id']) ? (int) $data['project_id'] : null,
+            $targetProjectId,
         );
 
         // Metadata tampilan dari upload adalah bagian dari pembuatan yang
@@ -170,6 +189,26 @@ class CreateDocumentAttachment extends CreateRecord
                 Storage::disk('s3')->delete($storedTempPath);
             }
 
+            // Backstop race: proyek target yang berubah menjadi Closed
+            // di antara guard sebelum storeFile dan attach() ditolak
+            // guard attach() sebagai DomainException PROJECT_CLOSED;
+            // petakan ke error field form (kunci state `data.` —
+            // state path form CreateRecord — agar tampil pada field
+            // project_id, bukan 500) sesudah kompensasi di atas.
+            // ValidationException `project_id` dari guard attach()
+            // diterjemahkan ke kunci state yang sama.
+            if ($e instanceof DomainException && $e->getMessage() === 'PROJECT_CLOSED') {
+                throw ValidationException::withMessages([
+                    'data.project_id' => ['Proyek Closed tidak dapat menerima lampiran baru.'],
+                ]);
+            }
+
+            if ($e instanceof ValidationException && isset($e->errors()['project_id'][0])) {
+                throw ValidationException::withMessages([
+                    'data.project_id' => [$e->errors()['project_id'][0]],
+                ]);
+            }
+
             throw $e;
         }
 
@@ -180,6 +219,70 @@ class CreateDocumentAttachment extends CreateRecord
         }
 
         return $record;
+    }
+
+    /**
+     * Validasi proyek target form sebelum file disimpan.
+     *
+     * Memakai guard service yang sama dengan backstop attach():
+     * referensi tak valid (tidak ditemukan/terarsip/lintas-company)
+     * berbentuk ValidationException field `project_id` dari service,
+     * sedangkan PROJECT_CLOSED (DomainException) dibuat di sini;
+     * keduanya diterjemahkan ke kunci state form `data.project_id`
+     * (state path CreateRecord) agar error tampil pada field.
+     * Kedua penolakan membersihkan temp s3 upload agar disk tidak
+     * menyisakan objek yatim.
+     *
+     * @param  array<string, mixed>  $data
+     *
+     * @throws ValidationException Bila proyek target tidak dapat menerima lampiran baru
+     * @throws DomainException Bila service menolak dengan kode selain PROJECT_CLOSED
+     */
+    private function assertTargetProjectUsable(array $data, DocumentAttachmentService $service, int $companyId, ?int $targetProjectId): void
+    {
+        if ($targetProjectId === null) {
+            return;
+        }
+
+        try {
+            $service->assertProjectTargetUsable($targetProjectId, $companyId);
+        } catch (DomainException $e) {
+            $this->deleteStoredTempUpload($data);
+
+            if ($e->getMessage() === 'PROJECT_CLOSED') {
+                throw ValidationException::withMessages([
+                    'data.project_id' => ['Proyek Closed tidak dapat menerima lampiran baru.'],
+                ]);
+            }
+
+            throw $e;
+        } catch (ValidationException $e) {
+            $this->deleteStoredTempUpload($data);
+
+            throw ValidationException::withMessages([
+                'data.project_id' => [$e->errors()['project_id'][0] ?? 'Proyek target tidak valid untuk company ini.'],
+            ]);
+        }
+    }
+
+    /**
+     * Hapus objek temp s3 dari state FileUpload bila berbentuk path
+     * string (jalur Livewire normal); UploadedFile mentah belum
+     * menulis apa pun ke disk sehingga tidak ada yang dibersihkan.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function deleteStoredTempUpload(array $data): void
+    {
+        $rawFile = $data['file'] ?? null;
+
+        if (is_array($rawFile)) {
+            $rawFile = array_values($rawFile)[0] ?? null;
+        }
+
+        if (is_string($rawFile) && $rawFile !== '') {
+            Storage::disk('s3')->delete($rawFile);
+        }
     }
 
     /**

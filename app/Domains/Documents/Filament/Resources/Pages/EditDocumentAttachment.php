@@ -10,11 +10,15 @@ class EditDocumentAttachment extends EditRecord
     protected static string $resource = DocumentAttachmentResource::class;
 
     /**
-     * Form edit tidak dapat mengubah scope, identitas bukti, maupun
-     * field transisi service — defense in depth di luar disabled pada
-     * field form: kunci sistem dibuang dari payload sebelum disimpan
-     * apa pun sumber state-nya. company_id/branch_id ikut dibuang
-     * (bukan dipaksa dari aktor): record mempertahankan scope aslinya,
+     * Form edit tidak dapat mengubah scope, identitas bukti, target
+     * proyek, maupun field transisi service — defense in depth di luar
+     * disabled pada field form: kunci sistem dibuang dari payload
+     * sebelum disimpan apa pun sumber state-nya. project_id immutable
+     * sama seperti pasangan attachable dan type: memindahkannya lewat
+     * edit generik akan menempelkan bukti pada proyek Closed atau
+     * lintas-proyek tanpa penilaian policy terhadap proyek tujuan.
+     * company_id/branch_id ikut dibuang (bukan dipaksa dari aktor):
+     * record mempertahankan scope aslinya,
      * sehingga edit oleh aktor terikat cabang tidak mempersempit baris
      * level-company (branch_id null) menjadi cabang aktor.
      *
@@ -31,6 +35,7 @@ class EditDocumentAttachment extends EditRecord
             'attachable_type',
             'attachable_id',
             'type',
+            'project_id',
             'project_code',
             'status',
             'register_number',
