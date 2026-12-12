@@ -370,4 +370,73 @@ class DocumentTransmittalTest extends TestCase
 
         $this->assertSame(0, $transmittal->fresh()->lines()->count());
     }
+
+    public function test_second_send_confirm_and_late_line_mutations_are_rejected_preserving_first_writer(): void
+    {
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $project = Project::factory()->create(['company_id' => $company->id, 'code' => 'PRJ001']);
+        $sender = User::factory()->create(['company_id' => $company->id]);
+        $receiver = User::factory()->create(['company_id' => $company->id]);
+        $secondReceiver = User::factory()->create(['company_id' => $company->id]);
+        $attachment = DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id, 'status' => 'Approved',
+        ]);
+        $this->useCompanyContext($sender);
+        $service = app(DocumentTransmittalService::class);
+
+        $transmittal = $service->create(['project_id' => $project->id, 'sender_name' => 'Kontraktor', 'recipient_name' => 'Owner'], $sender);
+        $line = $service->addLine($transmittal->id, $attachment->id, $sender);
+        $service->send($transmittal->id, $sender);
+        $sentAt = $transmittal->fresh()->sent_at;
+
+        // Send kedua ditolak; sent_at penulis pertama utuh.
+        try {
+            $service->send($transmittal->id, $sender);
+            $this->fail('Send kedua harus TRANSMITTAL_INVALID_TRANSITION.');
+        } catch (DomainException $e) {
+            $this->assertSame('TRANSMITTAL_INVALID_TRANSITION', $e->getMessage());
+        }
+        $this->assertSame($sentAt->toDateTimeString(), $transmittal->fresh()->sent_at->toDateTimeString());
+
+        // Mutasi baris sesudah Sent ditolak (tambah dan hapus).
+        try {
+            $service->addLine($transmittal->id, $attachment->id, $sender);
+            $this->fail('Tambah baris sesudah Sent harus TRANSMITTAL_NOT_DRAFT.');
+        } catch (DomainException $e) {
+            $this->assertSame('TRANSMITTAL_NOT_DRAFT', $e->getMessage());
+        }
+
+        try {
+            $service->removeLine($line->id, $sender);
+            $this->fail('Hapus baris sesudah Sent harus TRANSMITTAL_NOT_DRAFT.');
+        } catch (DomainException $e) {
+            $this->assertSame('TRANSMITTAL_NOT_DRAFT', $e->getMessage());
+        }
+        $this->assertSame(1, $transmittal->fresh()->lines()->count());
+
+        // Konfirmasi kedua oleh penerima lain ditolak; received_by/at pertama utuh.
+        $service->confirmReceipt($transmittal->id, $receiver);
+        $receivedAt = $transmittal->fresh()->received_at;
+
+        try {
+            $service->confirmReceipt($transmittal->id, $secondReceiver);
+            $this->fail('Konfirmasi kedua harus TRANSMITTAL_INVALID_TRANSITION.');
+        } catch (DomainException $e) {
+            $this->assertSame('TRANSMITTAL_INVALID_TRANSITION', $e->getMessage());
+        }
+
+        $fresh = $transmittal->fresh();
+        $this->assertSame($receiver->id, $fresh->received_by);
+        $this->assertSame($receivedAt->toDateTimeString(), $fresh->received_at->toDateTimeString());
+        $this->assertSame(1, AuditLog::query()
+            ->where('auditable_type', DocumentTransmittal::class)
+            ->where('auditable_id', $transmittal->id)
+            ->where('event', 'received')
+            ->count());
+        $this->assertSame(1, AuditLog::query()
+            ->where('auditable_type', DocumentTransmittal::class)
+            ->where('auditable_id', $transmittal->id)
+            ->where('event', 'sent')
+            ->count());
+    }
 }

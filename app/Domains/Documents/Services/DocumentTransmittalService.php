@@ -75,6 +75,20 @@ use Illuminate\Validation\ValidationException;
  * received_at/received_by selalu dari aktor itu, bukan payload
  * bebas.
  *
+ * Mutator addLine/removeLine/send/confirmReceipt konkuren-aman
+ * (fix round 1, pola DocumentAttachmentService::lockAttachment):
+ * di awal DB::transaction masing-masing, header dimuat ulang
+ * dengan lockForUpdate dan seluruh cek otoritatif
+ * (scope/Closed/status/duplikat/jumlah baris) dijalankan ulang
+ * pada instance terkunci sebelum mutasi+audit ditulis. Cek
+ * pra-transaksi yang murah tetap ada sebagai fast-fail dengan
+ * urutan exception yang sama, tetapi tidak pernah menjadi
+ * keputusan akhir — tanpa kunci ini dua request konkuren dapat
+ * sama-sama lolos cek status (audit ganda, received_by tertimpa,
+ * baris menyelip sesudah Sent, duplikat menjadi QueryException).
+ * Baris line pada removeLine juga dimuat di dalam transaksi
+ * terkunci header yang sama.
+ *
  * Proyek Closed read-only: assertProjectNotClosed di setiap
  * titik masuk mutasi (create sebelum alokasi nomor; addLine,
  * removeLine, send, confirmReceipt sebelum tulis apa pun).
@@ -202,12 +216,26 @@ class DocumentTransmittalService
             (int) $transmittal->company_id,
             $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
             (int) $actor->getAuthIdentifier(),
-            static function () use ($transmittal, $attachmentId, $normalizedNotes): DocumentTransmittalLine {
-                return DB::transaction(static function () use ($transmittal, $attachmentId, $normalizedNotes): DocumentTransmittalLine {
+            function () use ($transmittalId, $attachment, $attachmentId, $actor, $normalizedNotes): DocumentTransmittalLine {
+                return DB::transaction(function () use ($transmittalId, $attachment, $attachmentId, $actor, $normalizedNotes): DocumentTransmittalLine {
+                    // Keputusan otoritatif pada instance terkunci:
+                    // request konkuren yang mengubah status/duplikat
+                    // sesudah fast-fail di atas terlihat di sini.
+                    $locked = $this->lockTransmittal($transmittalId);
+                    $this->assertWithinStrictScope($actor, $locked);
+                    $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
+                    $this->assertDraft($locked);
+                    $this->assertAttachmentBelongsToTransmittal(
+                        $attachment,
+                        (int) $locked->company_id,
+                        (int) $locked->project_id,
+                    );
+                    $this->assertAttachmentNotAlreadyLined((int) $locked->id, $attachmentId);
+
                     $line = new DocumentTransmittalLine([
-                        'company_id' => (int) $transmittal->company_id,
-                        'branch_id' => $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
-                        'document_transmittal_id' => (int) $transmittal->id,
+                        'company_id' => (int) $locked->company_id,
+                        'branch_id' => $locked->branch_id !== null ? (int) $locked->branch_id : null,
+                        'document_transmittal_id' => (int) $locked->id,
                         'document_attachment_id' => $attachmentId,
                         'notes' => $normalizedNotes,
                     ]);
@@ -245,10 +273,25 @@ class DocumentTransmittalService
             (int) $transmittal->company_id,
             $transmittal->branch_id !== null ? (int) $transmittal->branch_id : null,
             (int) $actor->getAuthIdentifier(),
-            static function () use ($line): void {
-                DB::transaction(static function () use ($line): void {
-                    $line->suppressNextAuditLog();
-                    $line->forceDelete();
+            function () use ($lineId, $actor): void {
+                DB::transaction(function () use ($lineId, $actor): void {
+                    // Baris dan header dimuat ulang di dalam transaksi
+                    // terkunci yang sama: cek otoritatif berjalan pada
+                    // header terkunci, dan baris yang dihapus adalah
+                    // baris milik header terkunci itu (bukan milik
+                    // transmittal lain).
+                    $lockedLine = DocumentTransmittalLine::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->findOrFail($lineId);
+                    $locked = $this->lockTransmittal((int) $lockedLine->document_transmittal_id);
+
+                    $this->assertWithinStrictScope($actor, $locked);
+                    $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
+                    $this->assertDraft($locked);
+
+                    $lockedLine->suppressNextAuditLog();
+                    $lockedLine->forceDelete();
                 });
             },
         );
@@ -278,20 +321,35 @@ class DocumentTransmittalService
 
         $actorId = (int) $actor->getAuthIdentifier();
 
-        return DB::transaction(function () use ($transmittal, $actorId): DocumentTransmittal {
-            $beforeStatus = (string) $transmittal->status;
+        return DB::transaction(function () use ($transmittalId, $actor, $actorId): DocumentTransmittal {
+            // Muat ulang header terkunci dan jalankan ulang cek
+            // otoritatif: send konkuren kedua gagal di sini, bukan
+            // menulis audit `sent` ganda.
+            $locked = $this->lockTransmittal($transmittalId);
+            $this->assertWithinStrictScope($actor, $locked);
+            $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
 
-            $transmittal->status = DocumentTransmittal::STATUS_SENT;
-            $transmittal->sent_at = now();
-            $transmittal->suppressNextAuditLog();
-            $transmittal->save();
+            if ($locked->status !== DocumentTransmittal::STATUS_DRAFT) {
+                throw new DomainException('TRANSMITTAL_INVALID_TRANSITION');
+            }
 
-            $this->writeAudit($transmittal, 'sent', ['status' => $beforeStatus], [
+            if ($locked->lines()->count() < 1) {
+                throw new DomainException('TRANSMITTAL_NO_LINES');
+            }
+
+            $beforeStatus = (string) $locked->status;
+
+            $locked->status = DocumentTransmittal::STATUS_SENT;
+            $locked->sent_at = now();
+            $locked->suppressNextAuditLog();
+            $locked->save();
+
+            $this->writeAudit($locked, 'sent', ['status' => $beforeStatus], [
                 'status' => DocumentTransmittal::STATUS_SENT,
-                'sent_at' => $transmittal->sent_at->format('Y-m-d H:i:s'),
+                'sent_at' => $locked->sent_at->format('Y-m-d H:i:s'),
             ], $actorId);
 
-            return $transmittal;
+            return $locked;
         });
     }
 
@@ -317,22 +375,34 @@ class DocumentTransmittalService
 
         $actorId = (int) $actor->getAuthIdentifier();
 
-        return DB::transaction(function () use ($transmittal, $actorId): DocumentTransmittal {
-            $beforeStatus = (string) $transmittal->status;
+        return DB::transaction(function () use ($transmittalId, $actor, $actorId): DocumentTransmittal {
+            // Muat ulang header terkunci dan jalankan ulang cek
+            // otoritatif: konfirmasi konkuren kedua gagal di sini,
+            // sehingga received_by/at penulis pertama tidak tertimpa
+            // dan audit `received` tidak ganda.
+            $locked = $this->lockTransmittal($transmittalId);
+            $this->assertWithinStrictScope($actor, $locked);
+            $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
 
-            $transmittal->status = DocumentTransmittal::STATUS_RECEIVED;
-            $transmittal->received_at = now();
-            $transmittal->received_by = $actorId;
-            $transmittal->suppressNextAuditLog();
-            $transmittal->save();
+            if ($locked->status !== DocumentTransmittal::STATUS_SENT) {
+                throw new DomainException('TRANSMITTAL_INVALID_TRANSITION');
+            }
 
-            $this->writeAudit($transmittal, 'received', ['status' => $beforeStatus], [
+            $beforeStatus = (string) $locked->status;
+
+            $locked->status = DocumentTransmittal::STATUS_RECEIVED;
+            $locked->received_at = now();
+            $locked->received_by = $actorId;
+            $locked->suppressNextAuditLog();
+            $locked->save();
+
+            $this->writeAudit($locked, 'received', ['status' => $beforeStatus], [
                 'status' => DocumentTransmittal::STATUS_RECEIVED,
-                'received_at' => $transmittal->received_at->format('Y-m-d H:i:s'),
+                'received_at' => $locked->received_at->format('Y-m-d H:i:s'),
                 'received_by' => $actorId,
             ], $actorId);
 
-            return $transmittal;
+            return $locked;
         });
     }
 
@@ -513,6 +583,21 @@ class DocumentTransmittalService
         return DocumentTransmittal::query()
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
+            ->findOrFail($transmittalId);
+    }
+
+    /**
+     * Ambil satu header terkunci untuk mutator transisi konkuren-
+     * aman (pola DocumentAttachmentService::lockAttachment).
+     * Wajib dipanggil di dalam DB::transaction.
+     */
+    private function lockTransmittal(int $transmittalId): DocumentTransmittal
+    {
+        /** @var DocumentTransmittal */
+        return DocumentTransmittal::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->lockForUpdate()
             ->findOrFail($transmittalId);
     }
 
