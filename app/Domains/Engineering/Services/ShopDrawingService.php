@@ -17,6 +17,7 @@ use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * Satu-satunya pintu pengajuan shop drawing per RabItem beserta
@@ -46,8 +47,11 @@ use Illuminate\Http\UploadedFile;
  * mengalokasikan nomor register lewat DocumentNumberService::next()
  * yang wajib commit mandiri sebelum transaksi dokumen pemanggil
  * (protokol P-12), dan tiap langkah bertransaksi sendiri di service
- * pemiliknya. Kegagalan setelah attach() (mis. rantai approval
- * belum terkonfigurasi) meninggalkan lampiran Submitted yang dapat
+ * pemiliknya. Kegagalan attach() itu sendiri membersihkan kunci
+ * kanonis hasil storeFile() sebelum exception diteruskan — tidak
+ * ada objek yatim maupun baris dari kegagalan tersebut. Kegagalan
+ * setelah attach() sukses (mis. rantai approval belum
+ * terkonfigurasi) meninggalkan lampiran Submitted yang dapat
  * diajukan ulang lewat jalur approval existing, bukan baris yatim
  * setengah jadi.
  *
@@ -146,17 +150,29 @@ class ShopDrawingService
             function () use ($item, $file, $companyId, $branchId, $actorId, $normalizedIssuer, $project): DocumentAttachment {
                 $filePath = $this->attachmentService->storeFile($file, $companyId);
 
-                $attachment = $this->attachmentService->attach(
-                    RabItem::class,
-                    (int) $item->id,
-                    'shop_drawing',
-                    $filePath,
-                    $actorId,
-                    $normalizedIssuer,
-                    (string) $project->code,
-                    $branchId,
-                    (int) $item->project_id,
-                );
+                // Kegagalan attach() sesudah kunci kanonis lahir
+                // membersihkan kunci itu sebelum exception diteruskan,
+                // agar tidak ada objek yatim. Kegagalan sesudah attach()
+                // sukses (submit lampiran / rantai approval) tidak masuk
+                // cakupan ini: baris Submitted yang lahir dipertahankan
+                // dan dapat diajukan ulang (perilaku existing).
+                try {
+                    $attachment = $this->attachmentService->attach(
+                        RabItem::class,
+                        (int) $item->id,
+                        'shop_drawing',
+                        $filePath,
+                        $actorId,
+                        $normalizedIssuer,
+                        (string) $project->code,
+                        $branchId,
+                        (int) $item->project_id,
+                    );
+                } catch (\Throwable $e) {
+                    Storage::disk('s3')->delete($filePath);
+
+                    throw $e;
+                }
 
                 $submitted = $this->attachmentService->submit((int) $attachment->id, $actorId);
 

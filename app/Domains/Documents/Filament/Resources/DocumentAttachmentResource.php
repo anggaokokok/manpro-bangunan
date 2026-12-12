@@ -183,6 +183,7 @@ class DocumentAttachmentResource extends Resource
                 FileUpload::make('file')
                     ->label('File bukti')
                     ->disk('s3')
+                    ->storeFileNamesIn('file_names')
                     ->visibleOn('create')
                     ->required(),
                 TextInput::make('file_path')

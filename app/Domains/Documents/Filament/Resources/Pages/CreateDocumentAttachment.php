@@ -42,14 +42,27 @@ class CreateDocumentAttachment extends CreateRecord
      * Komponen FileUpload Filament telah menyimpan upload ke disk s3
      * sebelum handleRecordCreation pada jalur Livewire normal, sehingga
      * state yang diterima dapat berupa path string temp di disk s3.
-     * Path mentah itu TIDAK pernah terpersist sebagai file_path: file
-     * temp diambil dari disk, dibungkus menjadi UploadedFile sementara,
-     * lalu ditulis ulang lewat DocumentAttachmentService::storeFile()
-     * sebagai satu-satunya pembuat kunci kanonis
-     * documents/{company}/{YYYY}/{MM}/{uuid}.{ext}; file temp kemudian
-     * dihapus. Bila state masih UploadedFile (jalur mentah), file yang
-     * sama langsung melewati storeFile(). Pengunggah selalu aktor
-     * terautentikasi, bukan nilai form.
+     * Path mentah itu TIDAK pernah terpersist sebagai file_path: isi
+     * file temp disalin streaming dari disk ke file temp lokal,
+     * dibungkus menjadi UploadedFile sementara, lalu ditulis ulang
+     * lewat DocumentAttachmentService::storeFile() sebagai satu-satunya
+     * pembuat kunci kanonis
+     * documents/{company}/{YYYY}/{MM}/{uuid}.{ext}. File temp s3 TIDAK
+     * dihapus sebelum attach() sukses (retry kegagalan sebelum/saat
+     * attach tetap mungkin selagi temp ada): ia dibersihkan sesudah
+     * pembuatan penuh sukses, dan bila langkah sesudah storeFile()
+     * gagal — attach(), alokasi nomor, maupun pengisian metadata
+     * saveQuietly dalam cakupan try yang sama — kunci kanonis hasil
+     * storeFile() beserta temp s3 dibersihkan sebelum exception
+     * diteruskan, sehingga kegagalan tidak menyisakan objek yatim
+     * maupun baris lampiran. Bila state masih UploadedFile (jalur
+     * mentah), file yang sama langsung melewati storeFile().
+     * Pengunggah selalu aktor terautentikasi, bukan nilai form.
+     *
+     * Nama asli klien dibaca dari $data['file_names'] (diisi Filament
+     * lewat ->storeFileNamesIn('file_names') pada field file) dan
+     * itulah yang terpersist sebagai original_name; basename path
+     * temp hanya fallback terakhir jalur non-Filament/legacy.
      *
      * Aktor platform (company_id null) memilih company pada form; aktor
      * terikat memakai company/branch-nya yang dipaksakan mutate. attach
@@ -76,7 +89,7 @@ class CreateDocumentAttachment extends CreateRecord
         }
 
         $service = app(DocumentAttachmentService::class);
-        [$filePath, $originalName, $mimeType, $fileSize] = $this->resolveFilePath($data, $service, $companyId);
+        [$filePath, $originalName, $mimeType, $fileSize, $storedTempPath] = $this->resolveFilePath($data, $service, $companyId);
 
         $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
         $projectCode = isset($data['project_code']) && trim((string) $data['project_code']) !== ''
@@ -95,11 +108,13 @@ class CreateDocumentAttachment extends CreateRecord
             isset($data['project_id']) ? (int) $data['project_id'] : null,
         );
 
-        $record = app(CompanyContext::class)->runWith($companyId, $branchId, $actorId, $attach);
-
         // Metadata tampilan dari upload adalah bagian dari pembuatan yang
         // sama: diisi saveQuietly agar tidak menjadi baris audit updated
-        // kedua (prinsip satu baris per perubahan bisnis).
+        // kedua (prinsip satu baris per perubahan bisnis). Pengisiannya
+        // berada di dalam cakupan try cleanup yang sama dengan attach():
+        // kegagalan di titik mana pun sesudah kunci kanonis lahir
+        // membersihkan kunci kanonis dan temp s3, lalu exception
+        // diteruskan.
         $metadata = array_filter([
             'title' => $data['title'] ?? null,
             'original_name' => $originalName,
@@ -107,9 +122,27 @@ class CreateDocumentAttachment extends CreateRecord
             'file_size' => $fileSize,
         ], static fn ($value): bool => $value !== null && $value !== '');
 
-        if ($metadata !== []) {
-            $record->forceFill($metadata);
-            $record->saveQuietly();
+        try {
+            $record = app(CompanyContext::class)->runWith($companyId, $branchId, $actorId, $attach);
+
+            if ($metadata !== []) {
+                $record->forceFill($metadata);
+                $record->saveQuietly();
+            }
+        } catch (\Throwable $e) {
+            Storage::disk('s3')->delete($filePath);
+
+            if ($storedTempPath !== null) {
+                Storage::disk('s3')->delete($storedTempPath);
+            }
+
+            throw $e;
+        }
+
+        // Sukses penuh (termasuk metadata): tepat kunci kanonis yang
+        // tertinggal; temp s3 dibersihkan sekarang, bukan sebelum attach.
+        if ($storedTempPath !== null) {
+            Storage::disk('s3')->delete($storedTempPath);
         }
 
         return $record;
@@ -117,9 +150,13 @@ class CreateDocumentAttachment extends CreateRecord
 
     /**
      * Normalisasi state FileUpload menjadi kunci s3 + metadata file.
+     * Mengembalikan [kunci kanonis, nama asli, mime, ukuran, path temp
+     * s3|null]; temp s3 TIDAK dihapus di sini — pemanggil membersihkannya
+     * sesudah attach() sukses atau pada kegagalan sesudah kunci kanonis
+     * lahir.
      *
      * @param  array<string, mixed>  $data
-     * @return array{string, ?string, ?string, ?int}
+     * @return array{string, ?string, ?string, ?int, ?string}
      */
     private function resolveFilePath(array $data, DocumentAttachmentService $service, int $companyId): array
     {
@@ -132,14 +169,23 @@ class CreateDocumentAttachment extends CreateRecord
         if ($rawFile instanceof UploadedFile) {
             return [
                 $service->storeFile($rawFile, $companyId),
-                $rawFile->getClientOriginalName(),
+                $this->clientOriginalName($data, $rawFile->getClientOriginalName()),
                 $rawFile->getMimeType(),
                 $rawFile->getSize() !== false ? (int) $rawFile->getSize() : null,
+                null,
             ];
         }
 
         if (is_string($rawFile) && $rawFile !== '') {
-            return $this->moveStoredUploadThroughStoreFile($rawFile, $service, $companyId);
+            [$key, $mimeType, $fileSize, $storedTempPath] = $this->moveStoredUploadThroughStoreFile($rawFile, $service, $companyId);
+
+            return [
+                $key,
+                $this->clientOriginalName($data, basename($rawFile)),
+                $mimeType,
+                $fileSize,
+                $storedTempPath,
+            ];
         }
 
         throw ValidationException::withMessages([
@@ -148,20 +194,47 @@ class CreateDocumentAttachment extends CreateRecord
     }
 
     /**
-     * Lewatkan file temp hasil simpanan FileUpload di disk s3 melewati
-     * storeFile kanonis: isi diambil dari disk, ditulis ke file lokal
-     * sementara sebagai UploadedFile, disimpan lewat storeFile(), lalu
-     * file temp lokal dan file temp s3 dihapus. Nilai yang dikembalikan
-     * (dan terpersist sebagai file_path) selalu kunci keluaran storeFile.
+     * Nama file client asli dari $data['file_names'] (diisi Filament
+     * lewat ->storeFileNamesIn('file_names'); field single-file
+     * terdehidrasi sebagai string). Fallback berurutan bila kosong:
+     * nama jalur UploadedFile mentah, terakhir basename path temp
+     * (hanya jalur non-Filament/legacy).
      *
-     * @return array{string, ?string, ?string, ?int}
+     * @param  array<string, mixed>  $data
+     */
+    private function clientOriginalName(array $data, ?string $fallback): ?string
+    {
+        $stored = $data['file_names'] ?? null;
+
+        if (is_array($stored)) {
+            $stored = array_values($stored)[0] ?? null;
+        }
+
+        if (is_string($stored) && $stored !== '') {
+            return $stored;
+        }
+
+        return $fallback;
+    }
+
+    /**
+     * Lewatkan file temp hasil simpanan FileUpload di disk s3 melewati
+     * storeFile kanonis: isi disalin streaming dari disk ke file lokal
+     * sementara sebagai UploadedFile, disimpan lewat storeFile(), lalu
+     * file temp lokal dihapus. File temp s3 sengaja TIDAK dihapus di
+     * sini: path-nya dikembalikan agar pemanggil menghapusnya hanya
+     * sesudah pembuatan penuh sukses (atau membersihkannya bersama
+     * kunci kanonis pada kegagalan). Nilai yang dikembalikan (dan
+     * terpersist sebagai file_path) selalu kunci keluaran storeFile.
+     *
+     * @return array{string, ?string, ?int, string}
      */
     private function moveStoredUploadThroughStoreFile(string $rawPath, DocumentAttachmentService $service, int $companyId): array
     {
         $disk = Storage::disk('s3');
-        $contents = $disk->get($rawPath);
+        $stream = $disk->readStream($rawPath);
 
-        if ($contents === null) {
+        if ($stream === false) {
             throw ValidationException::withMessages([
                 'file' => ['File bukti wajib diunggah.'],
             ]);
@@ -170,14 +243,26 @@ class CreateDocumentAttachment extends CreateRecord
         $tempPath = tempnam(sys_get_temp_dir(), 'manpro-attachment-');
 
         if ($tempPath === false) {
+            fclose($stream);
+
             throw ValidationException::withMessages([
                 'file' => ['File bukti wajib diunggah.'],
             ]);
         }
 
         try {
-            if (file_put_contents($tempPath, $contents) === false) {
+            $target = fopen($tempPath, 'wb');
+
+            if ($target === false) {
                 throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+            }
+
+            try {
+                if (stream_copy_to_stream($stream, $target) === false) {
+                    throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+                }
+            } finally {
+                fclose($target);
             }
 
             $uploaded = new UploadedFile($tempPath, basename($rawPath), null, 0, true);
@@ -185,13 +270,13 @@ class CreateDocumentAttachment extends CreateRecord
             $mimeType = $uploaded->getMimeType() ?: null;
             $fileSize = $uploaded->getSize() !== false ? (int) $uploaded->getSize() : null;
         } finally {
+            fclose($stream);
+
             if (is_file($tempPath)) {
                 unlink($tempPath);
             }
         }
 
-        $disk->delete($rawPath);
-
-        return [$key, basename($rawPath), $mimeType, $fileSize];
+        return [$key, $mimeType, $fileSize, $rawPath];
     }
 }

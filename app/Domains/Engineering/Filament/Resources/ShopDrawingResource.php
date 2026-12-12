@@ -139,6 +139,7 @@ class ShopDrawingResource extends Resource
                 FileUpload::make('file')
                     ->label('File shop drawing')
                     ->disk('s3')
+                    ->storeFileNamesIn('file_names')
                     ->visibleOn('create')
                     ->required(),
                 TextInput::make('issuer')

@@ -26,12 +26,19 @@ class CreateShopDrawing extends CreateRecord
      *
      * Penanganan state upload mengikuti pola CreateDocumentAttachment
      * Tahap 1: komponen FileUpload Filament dapat menyerahkan path
-     * string temp di disk s3, sehingga isinya diambil, dibungkus
-     * menjadi UploadedFile sementara, dan diteruskan ke service yang
-     * menulisnya lewat storeFile() sebagai satu-satunya pembuat kunci
-     * kanonis. File temp lokal dan temp s3 dibersihkan di finally —
-     * juga bila service menolak pengajuan (mis. sudah ada yang
-     * Pending), agar penolakan tidak meninggalkan file yatim.
+     * string temp di disk s3, sehingga isinya disalin streaming ke
+     * file temp lokal, dibungkus menjadi UploadedFile sementara, dan
+     * diteruskan ke service yang menulisnya lewat storeFile() sebagai
+     * satu-satunya pembuat kunci kanonis. File temp lokal dan temp s3
+     * dibersihkan di finally — juga bila service menolak pengajuan
+     * (mis. sudah ada yang Pending), agar penolakan tidak meninggalkan
+     * file yatim; cleanup kunci kanonis bila attach() gagal adalah
+     * tanggung jawab ShopDrawingService::submitForApproval().
+     *
+     * Nama asli klien dibaca dari $data['file_names'] (diisi Filament
+     * lewat ->storeFileNamesIn('file_names') pada field file) dan
+     * itulah yang terpersist sebagai original_name; basename path
+     * temp hanya fallback jalur UploadedFile mentah/legacy.
      *
      * @param  array<string, mixed>  $data
      */
@@ -45,7 +52,7 @@ class CreateShopDrawing extends CreateRecord
 
         [$uploadedFile, $localTempPath, $storedTempPath] = $this->resolveUploadedFile($data);
 
-        $originalName = $uploadedFile->getClientOriginalName();
+        $originalName = $this->clientOriginalName($data, $uploadedFile->getClientOriginalName());
         $mimeType = $uploadedFile->getMimeType() ?: null;
         $fileSize = $uploadedFile->getSize() !== false ? (int) $uploadedFile->getSize() : null;
         $issuer = isset($data['issuer']) && trim((string) $data['issuer']) !== ''
@@ -118,9 +125,9 @@ class CreateShopDrawing extends CreateRecord
 
         if (is_string($rawFile) && $rawFile !== '') {
             $disk = Storage::disk('s3');
-            $contents = $disk->get($rawFile);
+            $stream = $disk->readStream($rawFile);
 
-            if ($contents === null) {
+            if ($stream === false) {
                 throw ValidationException::withMessages([
                     'file' => ['File shop drawing wajib diunggah.'],
                 ]);
@@ -129,14 +136,33 @@ class CreateShopDrawing extends CreateRecord
             $tempPath = tempnam(sys_get_temp_dir(), 'manpro-shop-drawing-');
 
             if ($tempPath === false) {
+                fclose($stream);
+
                 throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
             }
 
-            if (file_put_contents($tempPath, $contents) === false) {
+            try {
+                $target = fopen($tempPath, 'wb');
+
+                if ($target === false) {
+                    throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+                }
+
+                try {
+                    if (stream_copy_to_stream($stream, $target) === false) {
+                        throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+                    }
+                } finally {
+                    fclose($target);
+                }
+            } catch (\Throwable $e) {
+                fclose($stream);
                 unlink($tempPath);
 
-                throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+                throw $e;
             }
+
+            fclose($stream);
 
             return [
                 new UploadedFile($tempPath, basename($rawFile), null, 0, true),
@@ -148,5 +174,29 @@ class CreateShopDrawing extends CreateRecord
         throw ValidationException::withMessages([
             'file' => ['File shop drawing wajib diunggah.'],
         ]);
+    }
+
+    /**
+     * Nama file client asli dari $data['file_names'] (diisi Filament
+     * lewat ->storeFileNamesIn('file_names'); field single-file
+     * terdehidrasi sebagai string). Fallback bila kosong: nama jalur
+     * UploadedFile mentah, terakhir basename path temp (hanya jalur
+     * non-Filament/legacy).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function clientOriginalName(array $data, ?string $fallback): ?string
+    {
+        $stored = $data['file_names'] ?? null;
+
+        if (is_array($stored)) {
+            $stored = array_values($stored)[0] ?? null;
+        }
+
+        if (is_string($stored) && $stored !== '') {
+            return $stored;
+        }
+
+        return $fallback;
     }
 }
