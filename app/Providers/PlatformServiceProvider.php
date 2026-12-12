@@ -24,6 +24,8 @@ use App\Domains\Platform\Numbering\Models\DocumentNumberTemplate;
 use App\Domains\Platform\Numbering\Policies\DocumentNumberTemplatePolicy;
 use App\Domains\Platform\Periods\Models\ProjectPeriod;
 use App\Domains\Platform\Periods\Policies\ProjectPeriodPolicy;
+use App\Domains\Platform\Backup\Console\BackupCommand;
+use App\Domains\Platform\Backup\Console\RestoreTestCommand;
 use App\Domains\Platform\Support\CompanyContext;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
@@ -54,6 +56,10 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ApprovalRequest::class, ApprovalRequestPolicy::class);
         Gate::policy(ApprovalChainConfig::class, ApprovalChainConfigPolicy::class);
         Gate::policy(ApprovalDelegation::class, ApprovalDelegationPolicy::class);
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([BackupCommand::class, RestoreTestCommand::class]);
+        }
 
         Gate::before(function (mixed $user, string $ability): ?bool {
             if ($user instanceof User
