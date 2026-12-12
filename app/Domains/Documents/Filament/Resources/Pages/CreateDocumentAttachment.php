@@ -47,17 +47,27 @@ class CreateDocumentAttachment extends CreateRecord
      * dibungkus menjadi UploadedFile sementara, lalu ditulis ulang
      * lewat DocumentAttachmentService::storeFile() sebagai satu-satunya
      * pembuat kunci kanonis
-     * documents/{company}/{YYYY}/{MM}/{uuid}.{ext}. File temp s3 TIDAK
-     * dihapus sebelum attach() sukses (retry kegagalan sebelum/saat
-     * attach tetap mungkin selagi temp ada): ia dibersihkan sesudah
-     * pembuatan penuh sukses, dan bila langkah sesudah storeFile()
-     * gagal — attach(), alokasi nomor, maupun pengisian metadata
-     * saveQuietly dalam cakupan try yang sama — kunci kanonis hasil
-     * storeFile() beserta temp s3 dibersihkan sebelum exception
-     * diteruskan, sehingga kegagalan tidak menyisakan objek yatim
-     * maupun baris lampiran. Bila state masih UploadedFile (jalur
-     * mentah), file yang sama langsung melewati storeFile().
-     * Pengunggah selalu aktor terautentikasi, bukan nilai form.
+     * documents/{company}/{YYYY}/{MM}/{uuid}.{ext}. Cleanup temp
+     * dibedakan pada dua titik kegagalan:
+     *
+     * - Gagal SEBELUM kunci kanonis lahir (streaming temp lokal atau
+     *   storeFile() di dalam resolveFilePath melempar): temp s3
+     *   dibiarkan ada, sehingga pengguna dapat mencoba lagi dari
+     *   state form yang sama tanpa mengunggah ulang.
+     * - Gagal SESUDAH kunci kanonis lahir (attach()/alokasi nomor,
+     *   maupun pengisian metadata saveQuietly dalam cakupan try yang
+     *   sama): temp s3 TIDAK lagi dapat dipakai untuk retry — catch
+     *   menghapus baris hasil attach() bila sudah terlahir (dalam
+     *   konteks company yang sama), lalu kunci kanonis dan temp s3,
+     *   sebelum exception diteruskan; pengguna mengunggah ulang.
+     *   Kegagalan tidak menyisakan objek yatim, baris lampiran, atau
+     *   pasangan file+baris yang tidak konsisten.
+     *
+     * Pada sukses penuh (termasuk metadata) temp s3 dibersihkan dan
+     * tepat kunci kanonis yang tertinggal. Bila state masih
+     * UploadedFile (jalur mentah), file yang sama langsung melewati
+     * storeFile(). Pengunggah selalu aktor terautentikasi, bukan
+     * nilai form.
      *
      * Nama asli klien dibaca dari $data['file_names'] (diisi Filament
      * lewat ->storeFileNamesIn('file_names') pada field file) dan
@@ -113,14 +123,16 @@ class CreateDocumentAttachment extends CreateRecord
         // kedua (prinsip satu baris per perubahan bisnis). Pengisiannya
         // berada di dalam cakupan try cleanup yang sama dengan attach():
         // kegagalan di titik mana pun sesudah kunci kanonis lahir
-        // membersihkan kunci kanonis dan temp s3, lalu exception
-        // diteruskan.
+        // membersihkan baris (bila sudah terlahir), kunci kanonis, dan
+        // temp s3, lalu exception diteruskan.
         $metadata = array_filter([
             'title' => $data['title'] ?? null,
             'original_name' => $originalName,
             'mime_type' => $mimeType,
             'file_size' => $fileSize,
         ], static fn ($value): bool => $value !== null && $value !== '');
+
+        $record = null;
 
         try {
             $record = app(CompanyContext::class)->runWith($companyId, $branchId, $actorId, $attach);
@@ -130,6 +142,28 @@ class CreateDocumentAttachment extends CreateRecord
                 $record->saveQuietly();
             }
         } catch (\Throwable $e) {
+            // Kompensasi kegagalan sesudah kunci kanonis lahir: bila
+            // baris attach() sudah terlahir (mis. saveQuietly metadata
+            // gagal), hapus barisnya lebih dulu dalam CompanyContext
+            // yang sama agar tidak ada baris menggantung yang
+            // file_path-nya menunjuk objek yang ikut dibersihkan di
+            // bawah. DocumentAttachment tidak memakai SoftDeletes,
+            // jadi delete() adalah penghapusan fisik; penanda
+            // suppressNextAuditLog() menekan baris audit 'deleted'
+            // generik kedua untuk pembuatan yang gagal total ini
+            // (satu baris per perubahan bisnis tetap).
+            if ($record !== null) {
+                app(CompanyContext::class)->runWith(
+                    $companyId,
+                    $branchId,
+                    $actorId,
+                    function () use ($record): void {
+                        $record->suppressNextAuditLog();
+                        $record->delete();
+                    },
+                );
+            }
+
             Storage::disk('s3')->delete($filePath);
 
             if ($storedTempPath !== null) {

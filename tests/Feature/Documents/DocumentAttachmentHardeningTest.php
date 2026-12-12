@@ -19,8 +19,10 @@ use App\Domains\Platform\Support\CompanyContext;
 use App\Domains\Platform\Support\MissingCompanyContextException;
 use Database\Seeders\RolesPermissionsSeeder;
 use DomainException;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
@@ -285,5 +287,50 @@ class DocumentAttachmentHardeningTest extends TestCase
 
         $this->assertSame('gambar workshop final.pdf', $attachment->original_name);
         $this->assertSame([$attachment->file_path], Storage::disk('s3')->allFiles());
+    }
+
+    public function test_failed_metadata_save_after_attach_leaves_no_row_or_objects(): void
+    {
+        // Kegagalan SESUDAH baris lahir: attach() sukses lalu pengisian
+        // metadata saveQuietly dipaksa gagal pada level DB. Tuasnya
+        // trigger sqlite BEFORE UPDATE (hanya untuk test ini; suite
+        // berjalan di sqlite :memory:) karena saveQuietly menekan
+        // model events — listener updating tidak akan menyala dan
+        // tidak membuktikan apa pun. Catch cleanup wajib menghapus
+        // baris hasil attach() itu sendiri (bukan hanya kunci kanonis
+        // + temp), lalu meneruskan exception asli: tidak ada
+        // attachment hidup dan disk kosong sesudahnya.
+        $this->seed(RolesPermissionsSeeder::class);
+        Storage::fake('s3');
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $actor->givePermissionTo('documents.attachments.manage');
+        $this->actingAs($actor);
+
+        DB::statement(
+            'CREATE TRIGGER manpro_force_metadata_fail BEFORE UPDATE ON document_attachments '
+            ."BEGIN SELECT RAISE(ABORT, 'Metadata save dipaksa gagal.'); END"
+        );
+
+        $caught = null;
+
+        try {
+            Livewire::test(CreateDocumentAttachment::class)
+                ->fillForm([
+                    'attachable_type' => Company::class, 'attachable_id' => $company->id,
+                    'type' => 'other', 'file' => UploadedFile::fake()->create('bukti final.pdf', 10, 'application/pdf'),
+                ])
+                ->call('create');
+        } catch (\Throwable $e) {
+            $caught = $e;
+        }
+
+        // Exception asli dari kegagalan metadata terus dilempar (bukan
+        // tertelan lapisan UI), dan kompensasi catch membersihkan
+        // baris + kunci kanonis + temp.
+        $this->assertInstanceOf(QueryException::class, $caught);
+        $this->assertStringContainsString('Metadata save dipaksa gagal.', $caught->getMessage());
+        $this->assertDatabaseCount('document_attachments', 0);
+        $this->assertSame([], Storage::disk('s3')->allFiles());
     }
 }
