@@ -3,6 +3,7 @@
 namespace App\Domains\Field\Models;
 
 use App\Domains\Contract\Models\Project;
+use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
@@ -12,6 +13,7 @@ use App\Domains\Platform\Support\HasCompanyBranch;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -33,12 +35,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * selalu null di task ini. `verified_by`/`submitted_at`/
  * `approved_at` juga diisi Task 4-5.
  *
- * Titik ekstensi berikutnya (bukan bagian task ini):
- * - Task 3 mendeklarasikan relasi bukti
- *   `attachments(): MorphMany<DocumentAttachment>` terfilter ke
- *   keempat tipe bukti pada model ini dan menegakkan gate
- *   §7.2 di attachEvidence — Task 2 sengaja tidak memeriksa
- *   gate shop drawing/foto apa pun saat create.
+ * Relasi bukti `attachments()` terfilter ke keempat tipe bukti
+ * dan gate §7.2 di ProgressEvidenceService (Task 3) — fondasi
+ * Task 2 sengaja tidak memeriksa gate shop drawing/foto apa pun
+ * saat create. Titik ekstensi berikutnya (bukan bagian task
+ * ini):
  * - Task 4 mendeklarasikan relasi `opnamePeriod()`.
  *
  * `company_id`/`branch_id` selalu diturunkan dari proyek
@@ -173,5 +174,27 @@ class ProgressEntry extends Model
     public function verifier(): BelongsTo
     {
         return $this->belongsTo(User::class, 'verified_by');
+    }
+
+    /**
+     * Bukti progres yang menempel pada entry ini (backup
+     * kuantitas + foto sebelum/selama/sesudah), terbaru dulu;
+     * histori penuh termasuk status non-gate tetap dapat
+     * dibaca dari relasi ini (pola
+     * RabItem::technicalSpecifications()).
+     *
+     * @return MorphMany<DocumentAttachment, $this>
+     */
+    public function attachments(): MorphMany
+    {
+        return $this->morphMany(DocumentAttachment::class, 'attachable')
+            ->whereIn('type', [
+                'photo_before',
+                'photo_during',
+                'photo_after',
+                'backup_quantity',
+            ])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
     }
 }

@@ -8,16 +8,21 @@ use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Field\Filament\Resources\Pages\CreateProgressEntry;
 use App\Domains\Field\Filament\Resources\Pages\EditProgressEntry;
 use App\Domains\Field\Filament\Resources\Pages\ListProgressEntries;
+use App\Domains\Field\Filament\Resources\Pages\ViewProgressEntry;
 use App\Domains\Field\Models\DailyReport;
 use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Master\Models\User;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Infolists\Components\RepeatableEntry;
+use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
@@ -42,11 +47,15 @@ use Illuminate\Validation\ValidationException;
  * RabItem terfilter revisi Approved dari proyek laporan
  * terpilih, progress_date default mengikuti tanggal laporan
  * terpilih, period_volume, measured_by (select user
- * se-company proyek; kosong = aktor), notes. Belum ada field
- * berkas pada task ini (Task 3 menambahkannya pada halaman
- * yang sama, beserta gate bukti §7.2). Form tidak pernah
- * menulis model langsung dan tidak pernah mengirim
- * `client_uuid` (milik sinkronisasi Task 6).
+ * se-company proyek; kosong = aktor), notes, dan field berkas
+ * bukti Task 3 (backup_quantity, photo_before, photo_during,
+ * photo_after — masing-masing opsional pada Draft; halaman
+ * memanggil ProgressEvidenceService::attachEvidence per berkas
+ * terisi sesudah entry tersimpan, kelengkapan ditegakkan gate
+ * §7.2 bukan form). Form tidak pernah menulis model langsung
+ * dan tidak pernah mengirim `client_uuid` (milik sinkronisasi
+ * Task 6). Halaman view menampilkan attachments() per tipe
+ * beserta statusnya.
  *
  * Daftar mengikuti semantik baca lenient entitas baru: aktor
  * platform tanpa filter; aktor terikat hanya company-nya, dan
@@ -91,7 +100,7 @@ class ProgressEntryResource extends Resource
         $field = match ($e->getMessage()) {
             'PROGRESS_RAB_ITEM_MISMATCH', 'RAB_REVISION_NOT_APPROVED' => 'rab_item_id',
             'PROGRESS_VOLUME_EXCEEDED' => 'period_volume',
-            'PROJECT_CLOSED', 'PROGRESS_REPORT_NOT_DRAFT', 'PROGRESS_ENTRY_NOT_DRAFT' => 'daily_report_id',
+            'PROJECT_CLOSED', 'PROGRESS_REPORT_NOT_DRAFT', 'PROGRESS_ENTRY_NOT_DRAFT', 'PROGRESS_EVIDENCE_NOT_ATTACHABLE' => 'daily_report_id',
             default => 'daily_report_id',
         };
 
@@ -99,6 +108,7 @@ class ProgressEntryResource extends Resource
             'PROJECT_CLOSED' => 'Pencatatan progres tidak dapat dibuat/diubah untuk proyek Closed.',
             'PROGRESS_REPORT_NOT_DRAFT' => 'Pencatatan progres hanya dapat dibuat pada laporan berstatus Draft.',
             'PROGRESS_ENTRY_NOT_DRAFT' => 'Pencatatan progres hanya dapat diubah selama berstatus Draft.',
+            'PROGRESS_EVIDENCE_NOT_ATTACHABLE' => 'Bukti progres hanya dapat dilampirkan pada entry Draft di laporan Draft/Submitted.',
             'PROGRESS_RAB_ITEM_MISMATCH' => 'Item RAB tidak ditemukan atau bukan milik proyek laporan terpilih.',
             'RAB_REVISION_NOT_APPROVED' => 'Item RAB hanya dapat diprogreskan dari revisi yang sudah Approved.',
             'PROGRESS_VOLUME_EXCEEDED' => 'Volume periode melampaui volume RAB item (termasuk reservasi Draft/Submitted/Approved lain).',
@@ -177,6 +187,106 @@ class ProgressEntryResource extends Resource
                 Textarea::make('notes')
                     ->label('Catatan')
                     ->nullable(),
+                FileUpload::make('backup_quantity')
+                    ->label('Backup kuantitas')
+                    ->disk('s3')
+                    ->storeFileNamesIn('backup_quantity_names')
+                    ->nullable()
+                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname.'),
+                FileUpload::make('photo_before')
+                    ->label('Foto sebelum')
+                    ->disk('s3')
+                    ->storeFileNamesIn('photo_before_names')
+                    ->nullable()
+                    ->helperText('Opsional pada Draft; wajib hanya pada entry pertama per item RAB.'),
+                FileUpload::make('photo_during')
+                    ->label('Foto selama')
+                    ->disk('s3')
+                    ->storeFileNamesIn('photo_during_names')
+                    ->nullable()
+                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname.'),
+                FileUpload::make('photo_after')
+                    ->label('Foto sesudah')
+                    ->disk('s3')
+                    ->storeFileNamesIn('photo_after_names')
+                    ->nullable()
+                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname.'),
+            ]);
+    }
+
+    public static function infolist(Schema $schema): Schema
+    {
+        return $schema
+            ->components([
+                TextEntry::make('project.code')
+                    ->label('Proyek')
+                    ->placeholder('-'),
+                TextEntry::make('rabItem.code')
+                    ->label('Item RAB')
+                    ->placeholder('-'),
+                TextEntry::make('company.name')
+                    ->label('Company')
+                    ->placeholder('-'),
+                TextEntry::make('branch.code')
+                    ->label('Branch')
+                    ->placeholder('Level company'),
+                TextEntry::make('dailyReport.report_date')
+                    ->label('Tanggal laporan')
+                    ->date()
+                    ->placeholder('-'),
+                TextEntry::make('progress_date')
+                    ->label('Tanggal progres')
+                    ->date()
+                    ->placeholder('-'),
+                TextEntry::make('period_volume')
+                    ->label('Volume periode')
+                    ->numeric(4),
+                TextEntry::make('cumulative_volume')
+                    ->label('Kumulatif Approved')
+                    ->numeric(4)
+                    ->placeholder('-'),
+                TextEntry::make('measurer.name')
+                    ->label('Pengukur')
+                    ->placeholder('-'),
+                TextEntry::make('status')
+                    ->label('Status')
+                    ->badge()
+                    ->color(static fn (string $state): string => match ($state) {
+                        ProgressEntry::STATUS_APPROVED => 'success',
+                        ProgressEntry::STATUS_SUBMITTED => 'warning',
+                        default => 'primary',
+                    }),
+                TextEntry::make('notes')
+                    ->label('Catatan')
+                    ->placeholder('-')
+                    ->columnSpanFull(),
+                RepeatableEntry::make('attachments')
+                    ->label('Bukti progres')
+                    ->schema([
+                        TextEntry::make('type')
+                            ->label('Tipe bukti')
+                            ->badge()
+                            ->placeholder('-'),
+                        TextEntry::make('status')
+                            ->label('Status')
+                            ->badge()
+                            ->placeholder('-'),
+                        TextEntry::make('register_number')
+                            ->label('Nomor register')
+                            ->placeholder('-'),
+                        TextEntry::make('original_name')
+                            ->label('Nama file')
+                            ->placeholder('-'),
+                        TextEntry::make('revision_number')
+                            ->label('Revisi')
+                            ->numeric()
+                            ->placeholder('-'),
+                    ])
+                    ->columnSpanFull(),
+                TextEntry::make('created_at')
+                    ->label('Dibuat pada')
+                    ->dateTime()
+                    ->placeholder('-'),
             ]);
     }
 
@@ -235,6 +345,7 @@ class ProgressEntryResource extends Resource
                 //
             ])
             ->actions([
+                ViewAction::make(),
                 EditAction::make()
                     ->visible(static function (ProgressEntry $record): bool {
                         $user = auth()->user();
@@ -272,6 +383,7 @@ class ProgressEntryResource extends Resource
         return [
             'index' => ListProgressEntries::route('/'),
             'create' => CreateProgressEntry::route('/create'),
+            'view' => ViewProgressEntry::route('/{record}'),
             'edit' => EditProgressEntry::route('/{record}/edit'),
         ];
     }
