@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Platform;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
@@ -98,6 +99,11 @@ class PeriodLockTest extends TestCase
     {
         $company = Company::factory()->create();
         $branch = Branch::factory()->create(['company_id' => $company->id]);
+        // project_id kini ber-FK ke projects (Tahap 2 Task 2): fixture
+        // memakai proyek nyata, bukan id fiktif.
+        $project = Project::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+        ]);
         $service = app(PeriodLockService::class);
 
         $companyLevel = ProjectPeriod::factory()->create([
@@ -109,7 +115,7 @@ class PeriodLockTest extends TestCase
             'year' => 2026, 'month' => 1, 'status' => 'Open',
         ]);
         $branchProjectLevel = ProjectPeriod::factory()->create([
-            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => 555,
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
             'year' => 2026, 'month' => 1, 'status' => 'Open',
         ]);
 
@@ -118,14 +124,14 @@ class PeriodLockTest extends TestCase
         $this->assertSame('ALL', $companyLevel->branch_key);
         $this->assertSame('ALL', $companyLevel->project_key);
         $this->assertSame((string) $branch->id, $branchLevel->branch_key);
-        $this->assertSame('555', $branchProjectLevel->project_key);
+        $this->assertSame((string) $project->id, $branchProjectLevel->project_key);
 
         // Fix review: hierarki spesifik -> umum. Semua kandidat Open,
         // yang paling spesifik dikembalikan untuk postingnya.
         $at = new \DateTimeImmutable('2026-01-20');
         $this->assertSame($companyLevel->id, $service->ensureOpen($company->id, null, null, $at)->id);
         $this->assertSame($branchLevel->id, $service->ensureOpen($company->id, $branch->id, null, $at)->id);
-        $this->assertSame($branchProjectLevel->id, $service->ensureOpen($company->id, $branch->id, 555, $at)->id);
+        $this->assertSame($branchProjectLevel->id, $service->ensureOpen($company->id, $branch->id, $project->id, $at)->id);
     }
 
     public function test_closed_all_period_blocks_branch_and_project_postings_even_when_specific_open(): void
@@ -135,6 +141,11 @@ class PeriodLockTest extends TestCase
         // membypass penguncian level company.
         $company = Company::factory()->create();
         $branch = Branch::factory()->create(['company_id' => $company->id]);
+        // project_id kini ber-FK ke projects (Tahap 2 Task 2): fixture
+        // memakai proyek nyata, bukan id fiktif.
+        $project = Project::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+        ]);
         $service = app(PeriodLockService::class);
 
         ProjectPeriod::factory()->create([
@@ -146,11 +157,11 @@ class PeriodLockTest extends TestCase
             'year' => 2026, 'month' => 4, 'status' => 'Open',
         ]);
         ProjectPeriod::factory()->create([
-            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => 555,
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
             'year' => 2026, 'month' => 4, 'status' => 'Open',
         ]);
 
-        foreach ([[$branch->id, null], [$branch->id, 555], [null, 555]] as [$branchId, $projectId]) {
+        foreach ([[$branch->id, null], [$branch->id, $project->id], [null, $project->id]] as [$branchId, $projectId]) {
             try {
                 $service->ensureOpen($company->id, $branchId, $projectId, new \DateTimeImmutable('2026-04-20'));
                 $this->fail('Posting di bawah periode ALL Closed harus ditolak PERIOD_CLOSED.');
@@ -159,7 +170,7 @@ class PeriodLockTest extends TestCase
             }
         }
 
-        $this->assertFalse($service->isOpen($company->id, $branch->id, 555, new \DateTimeImmutable('2026-04-20')));
+        $this->assertFalse($service->isOpen($company->id, $branch->id, $project->id, new \DateTimeImmutable('2026-04-20')));
     }
 
     public function test_open_all_period_alone_covers_branch_and_project_postings(): void

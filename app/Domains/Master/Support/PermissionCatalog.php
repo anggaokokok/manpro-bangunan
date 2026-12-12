@@ -69,6 +69,11 @@ class PermissionCatalog
             'master.work-items.create',
             'master.work-items.update',
             'master.work-items.delete',
+            'contract.projects.view',
+            'contract.projects.create',
+            'contract.projects.update',
+            'contract.projects.delete',
+            'contract.projects.close',
         ];
     }
 }

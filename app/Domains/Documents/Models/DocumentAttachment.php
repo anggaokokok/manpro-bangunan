@@ -2,6 +2,7 @@
 
 namespace App\Domains\Documents\Models;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
@@ -126,6 +127,14 @@ class DocumentAttachment extends Model
     public function branch(): BelongsTo
     {
         return $this->belongsTo(Branch::class);
+    }
+
+    /**
+     * @return BelongsTo<Project, $this>
+     */
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class);
     }
 
     /**

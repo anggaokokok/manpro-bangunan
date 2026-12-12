@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Policies\ProjectPolicy;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Policies\DocumentAttachmentPolicy;
 use App\Domains\Master\Models\Branch;
@@ -58,6 +60,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ApprovalRequest::class, ApprovalRequestPolicy::class);
         Gate::policy(ApprovalChainConfig::class, ApprovalChainConfigPolicy::class);
         Gate::policy(ApprovalDelegation::class, ApprovalDelegationPolicy::class);
+        Gate::policy(Project::class, ProjectPolicy::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([BackupCommand::class, RestoreTestCommand::class]);
