@@ -12,13 +12,14 @@ use Illuminate\Support\Facades\DB;
 /**
  * Penguncian periode akuntansi yang fail-closed.
  *
- * ensureOpen mencari baris periode persis untuk company x branch x
- * proyek x tahun/bulan tanggalnya (branch/project null adalah level
- * company, dicocokkan lewat branch_key/project_key 'ALL'): tidak ada
- * baris berarti posting ditolak PERIOD_NOT_DEFINED, baris bukan Open
- * berarti PERIOD_CLOSED. Tidak ada fallback diam-diam ke baris scope
- * lain — baris pada granulalitas yang dipakai posting harus didefinisikan
- * administrator lebih dulu.
+ * ensureOpen memeriksa hierarki periode untuk company x tahun/bulan
+ * tanggalnya dari spesifik ke umum — (branch, project), (branch, ALL),
+ * (ALL, project), (ALL, ALL) — dicocokkan lewat branch_key/project_key
+ * ('ALL' = level company). Bila kandidat mana pun bukan Open,
+ * posting ditolak PERIOD_CLOSED (periode umum yang terkunci menutup
+ * semua scope di bawahnya, walau baris spesifiknya masih Open); bila
+ * tidak ada kandidat sama sekali, PERIOD_NOT_DEFINED; bila semua
+ * kandidat yang ada Open, baris paling spesifik dikembalikan.
  *
  * lock() adalah satu-satunya transisi Open -> Closed; tidak ada method
  * unlock. Service ini mengasumsikan pemanggil sudah terautorisasi
@@ -33,30 +34,52 @@ class PeriodLockService
     ) {}
 
     /**
-     * Kembalikan baris periode Open yang menaungi tanggal, atau gagal
-     * tertutup bila tidak terdefinisi / sudah terkunci.
+     * Kembalikan baris periode Open paling spesifik yang menaungi
+     * tanggal dalam hierarki (branch, project) → (branch, ALL) →
+     * (ALL, project) → (ALL, ALL), atau gagal tertutup: tidak ada
+     * kandidat sama sekali → PERIOD_NOT_DEFINED; kandidat mana pun
+     * bukan Open → PERIOD_CLOSED.
      *
-     * @throws DomainException PERIOD_NOT_DEFINED bila tidak ada baris periode untuk tanggal dan scope itu; PERIOD_CLOSED bila barisnya bukan Open
+     * @throws DomainException PERIOD_NOT_DEFINED bila tidak ada kandidat periode untuk tanggal itu; PERIOD_CLOSED bila ada kandidat bukan Open
      */
     public function ensureOpen(int $companyId, ?int $branchId, ?int $projectId, DateTimeImmutable $date): ProjectPeriod
     {
-        $period = ProjectPeriod::query()
+        $rows = ProjectPeriod::query()
             ->where('company_id', $companyId)
-            ->where('branch_key', ProjectPeriod::branchKeyFor($branchId))
-            ->where('project_key', ProjectPeriod::projectKeyFor($projectId))
             ->where('year', (int) $date->format('Y'))
             ->where('month', (int) $date->format('m'))
-            ->first();
+            ->get()
+            ->keyBy(static fn (ProjectPeriod $period): string => $period->branch_key.'|'.$period->project_key);
 
-        if ($period === null) {
+        $branchKey = ProjectPeriod::branchKeyFor($branchId);
+        $projectKey = ProjectPeriod::projectKeyFor($projectId);
+
+        $candidateKeys = [
+            $branchKey.'|'.$projectKey,
+            $branchKey.'|ALL',
+            'ALL|'.$projectKey,
+            'ALL|ALL',
+        ];
+
+        $candidates = [];
+
+        foreach (array_values(array_unique($candidateKeys)) as $key) {
+            if ($rows->has($key)) {
+                $candidates[] = $rows->get($key);
+            }
+        }
+
+        if ($candidates === []) {
             throw new DomainException('PERIOD_NOT_DEFINED');
         }
 
-        if ($period->status !== ProjectPeriod::STATUS_OPEN) {
-            throw new DomainException('PERIOD_CLOSED');
+        foreach ($candidates as $candidate) {
+            if ($candidate->status !== ProjectPeriod::STATUS_OPEN) {
+                throw new DomainException('PERIOD_CLOSED');
+            }
         }
 
-        return $period;
+        return $candidates[0];
     }
 
     /**

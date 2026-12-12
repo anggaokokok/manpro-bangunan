@@ -25,14 +25,26 @@ class ProjectPeriodPolicy
         return $user->can('platform.periods.manage');
     }
 
+    /**
+     * Periode Closed immutable lewat UI: hanya periode Open yang boleh
+     * diubah/dihapus (fix review Task 6). Tanpanya aktor manage tanpa
+     * lock dapat menghapus baris Closed lalu membuat ulang Open pada
+     * slot unique yang sama — bypass penguncian. Satu-satunya transisi
+     * yang tersisa untuk baris Closed tidak ada; untuk Open, penutupan
+     * tetap lewat aksi lock/PeriodLockService.
+     */
     public function update(User $user, ProjectPeriod $period): bool
     {
-        return $user->can('platform.periods.manage') && $this->withinScope($user, $period);
+        return $user->can('platform.periods.manage')
+            && $this->withinScope($user, $period)
+            && $period->status === ProjectPeriod::STATUS_OPEN;
     }
 
     public function delete(User $user, ProjectPeriod $period): bool
     {
-        return $user->can('platform.periods.manage') && $this->withinScope($user, $period);
+        return $user->can('platform.periods.manage')
+            && $this->withinScope($user, $period)
+            && $period->status === ProjectPeriod::STATUS_OPEN;
     }
 
     /**

@@ -247,8 +247,13 @@ class ProjectPeriodResource extends Resource
                                 ->send();
                         }
                     }),
-                EditAction::make(),
-                DeleteAction::make(),
+                // Periode Closed immutable lewat UI (selaras policy
+                // update/delete yang hanya mengizinkan status Open):
+                // aksi tidak ditampilkan sama sekali untuk baris Closed.
+                EditAction::make()
+                    ->visible(static fn (ProjectPeriod $record): bool => $record->status === ProjectPeriod::STATUS_OPEN),
+                DeleteAction::make()
+                    ->visible(static fn (ProjectPeriod $record): bool => $record->status === ProjectPeriod::STATUS_OPEN),
             ])
             ->bulkActions([
                 //

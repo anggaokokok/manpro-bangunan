@@ -94,7 +94,7 @@ class PeriodLockTest extends TestCase
         $this->assertFalse($service->isOpen($company->id, null, null, new \DateTimeImmutable('2026-02-10')));
     }
 
-    public function test_scope_keys_use_string_id_with_all_sentinel_and_match_exactly(): void
+    public function test_scope_keys_use_all_sentinel_and_ensure_open_returns_most_specific(): void
     {
         $company = Company::factory()->create();
         $branch = Branch::factory()->create(['company_id' => $company->id]);
@@ -108,16 +108,109 @@ class PeriodLockTest extends TestCase
             'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => null,
             'year' => 2026, 'month' => 1, 'status' => 'Open',
         ]);
+        $branchProjectLevel = ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => 555,
+            'year' => 2026, 'month' => 1, 'status' => 'Open',
+        ]);
 
         // Task 6 (beda dari Task 5): branch_key/project_key memakai (string) id
         // dengan sentinel ALL untuk level company.
         $this->assertSame('ALL', $companyLevel->branch_key);
         $this->assertSame('ALL', $companyLevel->project_key);
         $this->assertSame((string) $branch->id, $branchLevel->branch_key);
+        $this->assertSame('555', $branchProjectLevel->project_key);
 
+        // Fix review: hierarki spesifik -> umum. Semua kandidat Open,
+        // yang paling spesifik dikembalikan untuk postingnya.
         $at = new \DateTimeImmutable('2026-01-20');
         $this->assertSame($companyLevel->id, $service->ensureOpen($company->id, null, null, $at)->id);
         $this->assertSame($branchLevel->id, $service->ensureOpen($company->id, $branch->id, null, $at)->id);
+        $this->assertSame($branchProjectLevel->id, $service->ensureOpen($company->id, $branch->id, 555, $at)->id);
+    }
+
+    public function test_closed_all_period_blocks_branch_and_project_postings_even_when_specific_open(): void
+    {
+        // Fix review (Critical): periode ALL yang Closed menutup semua
+        // scope di bawahnya — baris spesifik yang masih Open tidak
+        // membypass penguncian level company.
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $service = app(PeriodLockService::class);
+
+        ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'project_id' => null,
+            'year' => 2026, 'month' => 4, 'status' => 'Closed',
+        ]);
+        ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => null,
+            'year' => 2026, 'month' => 4, 'status' => 'Open',
+        ]);
+        ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => 555,
+            'year' => 2026, 'month' => 4, 'status' => 'Open',
+        ]);
+
+        foreach ([[$branch->id, null], [$branch->id, 555], [null, 555]] as [$branchId, $projectId]) {
+            try {
+                $service->ensureOpen($company->id, $branchId, $projectId, new \DateTimeImmutable('2026-04-20'));
+                $this->fail('Posting di bawah periode ALL Closed harus ditolak PERIOD_CLOSED.');
+            } catch (\DomainException $e) {
+                $this->assertSame('PERIOD_CLOSED', $e->getMessage());
+            }
+        }
+
+        $this->assertFalse($service->isOpen($company->id, $branch->id, 555, new \DateTimeImmutable('2026-04-20')));
+    }
+
+    public function test_open_all_period_alone_covers_branch_and_project_postings(): void
+    {
+        // Fix review (Critical): tanpa baris spesifik, periode ALL Open
+        // menaungi posting cabang/proyek (bukan PERIOD_NOT_DEFINED).
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $service = app(PeriodLockService::class);
+
+        $allPeriod = ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'project_id' => null,
+            'year' => 2026, 'month' => 3, 'status' => 'Open',
+        ]);
+
+        $at = new \DateTimeImmutable('2026-03-20');
+        $this->assertSame($allPeriod->id, $service->ensureOpen($company->id, $branch->id, 555, $at)->id);
+        $this->assertSame($allPeriod->id, $service->ensureOpen($company->id, $branch->id, null, $at)->id);
+        $this->assertSame($allPeriod->id, $service->ensureOpen($company->id, null, 555, $at)->id);
+        $this->assertTrue($service->isOpen($company->id, $branch->id, 555, $at));
+    }
+
+    public function test_closed_specific_candidate_blocks_posting_even_when_all_open(): void
+    {
+        // Kandidat Closed mana pun dalam hierarki menolak posting:
+        // (branch, ALL) Closed mengalahkan (ALL, ALL) Open untuk
+        // posting cabang itu, tetapi tidak untuk cabang lain.
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->create(['company_id' => $company->id]);
+        $otherBranch = Branch::factory()->create(['company_id' => $company->id]);
+        $service = app(PeriodLockService::class);
+
+        ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'project_id' => null,
+            'year' => 2026, 'month' => 9, 'status' => 'Open',
+        ]);
+        ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => null,
+            'year' => 2026, 'month' => 9, 'status' => 'Closed',
+        ]);
+
+        $at = new \DateTimeImmutable('2026-09-20');
+
+        try {
+            $service->ensureOpen($company->id, $branch->id, null, $at);
+            $this->fail('Posting cabang dengan kandidat (branch, ALL) Closed harus ditolak.');
+        } catch (\DomainException $e) {
+            $this->assertSame('PERIOD_CLOSED', $e->getMessage());
+        }
+
+        $this->assertTrue($service->isOpen($company->id, $otherBranch->id, null, $at));
     }
 
     public function test_duplicate_company_level_period_is_rejected_by_unique_scope_keys(): void
@@ -289,5 +382,68 @@ class PeriodLockTest extends TestCase
             ->assertTableActionHidden('lock', $period);
 
         $this->assertSame('Open', $period->refresh()->status);
+    }
+
+    public function test_closed_period_cannot_be_edited_or_deleted_and_slot_cannot_be_recreated(): void
+    {
+        // Fix review (Important): policy update/delete hanya untuk Open.
+        // Aktor periods.manage TANPA periods.lock tidak dapat menghapus
+        // periode Closed lalu membuat ulang Open pada slot unique sama.
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $company = Company::factory()->create();
+        $period = ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'project_id' => null,
+            'year' => 2026, 'month' => 11, 'status' => 'Open',
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('platform.periods.manage');
+        $this->actingAs($actor);
+
+        $this->assertTrue($actor->can('update', $period));
+        $this->assertTrue($actor->can('delete', $period));
+
+        app(PeriodLockService::class)->lock($period->id, $actor->id);
+        $period->refresh();
+
+        $this->assertFalse($actor->can('update', $period));
+        $this->assertFalse($actor->can('delete', $period));
+        $this->assertTrue($actor->can('view', $period));
+
+        Livewire::test(ListProjectPeriods::class)
+            ->assertTableActionHidden('edit', $period)
+            ->assertTableActionHidden('delete', $period);
+
+        // Skenario bypass tertutup: baris Closed masih menempati slot,
+        // posting tetap ditolak, dan pembuatan ulang slot yang sama
+        // bertabrakan unique scope.
+        $this->assertSame('Closed', $period->refresh()->status);
+        $this->assertFalse(app(PeriodLockService::class)->isOpen($company->id, null, null, new \DateTimeImmutable('2026-11-20')));
+        $this->assertDatabaseHas('project_periods', ['id' => $period->id, 'status' => 'Closed']);
+
+        $this->expectException(QueryException::class);
+
+        ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'project_id' => null,
+            'year' => 2026, 'month' => 11, 'status' => 'Open',
+        ]);
+    }
+
+    public function test_edit_and_delete_actions_are_visible_for_open_period(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+
+        $company = Company::factory()->create();
+        $period = ProjectPeriod::factory()->create([
+            'company_id' => $company->id, 'branch_id' => null, 'project_id' => null,
+            'year' => 2026, 'month' => 12, 'status' => 'Open',
+        ]);
+        $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
+        $actor->givePermissionTo('platform.periods.manage');
+        $this->actingAs($actor);
+
+        Livewire::test(ListProjectPeriods::class)
+            ->assertTableActionVisible('edit', $period)
+            ->assertTableActionVisible('delete', $period);
     }
 }
