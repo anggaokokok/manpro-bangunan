@@ -84,15 +84,18 @@ class DocumentAttachmentService
      * Buat lampiran Draft revisi berikutnya untuk pasangan
      * (attachable, type) dengan nomor register dari DocumentNumberService.
      *
-     * Validasi type dan konteks company berjalan sebelum alokasi nomor,
-     * sehingga nomor hanya terbakar bila kegagalan terjadi sesudah
-     * alokasi (protokol Task 5/P-12). Tidak ada transaksi luar yang
-     * dibuka di sini: alokasi next() commit mandiri, lalu baris dibuat;
-     * pemanggil yang membuka transaksi dokumen sendiri bertanggung
-     * jawab menempatkan attach() di luar/sebelum transaksi itu.
+     * Validasi berjalan berurutan type -> konteks company -> pola path
+     * kanonis hasil storeFile() untuk company konteks -> alokasi nomor,
+     * sehingga penolakan path tidak membakar nomor dan nomor hanya
+     * terbakar bila kegagalan terjadi sesudah alokasi (protokol
+     * Task 5/P-12). Tidak ada transaksi luar yang dibuka di sini:
+     * alokasi next() commit mandiri, lalu baris dibuat; pemanggil yang
+     * membuka transaksi dokumen sendiri bertanggung jawab menempatkan
+     * attach() di luar/sebelum transaksi itu.
      *
      * @throws ValidationException Bila $type di luar DocumentAttachment::TYPES
      * @throws MissingCompanyContextException Bila CompanyContext tidak memiliki company
+     * @throws DomainException ATTACHMENT_FILE_PATH_INVALID Bila $filePath bukan kunci kanonis storeFile() untuk company konteks
      * @throws \InvalidArgumentException Bila branch tidak ditemukan pada company konteks (dari penomoran)
      */
     public function attach(string $attachableType, int $attachableId, string $type, string $filePath,
@@ -109,6 +112,10 @@ class DocumentAttachmentService
 
         if ($companyId === null) {
             throw new MissingCompanyContextException;
+        }
+
+        if (preg_match('#^documents/'.$companyId.'/\d{4}/\d{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9_-]+)?$#', $filePath) !== 1) {
+            throw new DomainException('ATTACHMENT_FILE_PATH_INVALID');
         }
 
         $resolvedBranchId = $branchId ?? $this->companyContext->branchId();

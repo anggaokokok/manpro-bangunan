@@ -31,7 +31,7 @@ class DocumentAttachment extends Model
      *
      * @var list<string>
      */
-    public const TYPES = ['photo_before', 'photo_during', 'photo_after', 'backup_quantity', 'signed_minutes', 'shop_drawing', 'material_certificate', 'delivery_note', 'lab_result', 'invoice_document', 'other'];
+    public const TYPES = ['photo_before', 'photo_during', 'photo_after', 'backup_quantity', 'signed_minutes', 'shop_drawing', 'material_certificate', 'delivery_note', 'lab_result', 'invoice_document', 'technical_specification', 'correspondence_letter', 'other'];
 
     public const STATUS_DRAFT = 'Draft';
 
