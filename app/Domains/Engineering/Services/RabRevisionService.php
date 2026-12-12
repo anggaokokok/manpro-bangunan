@@ -9,6 +9,9 @@ use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Master\Models\Unit;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Models\WorkItem;
+use App\Domains\Platform\Approvals\Models\ApprovalRequest;
+use App\Domains\Platform\Approvals\Services\ApprovalService;
+use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\CompanyContext;
 use DomainException;
@@ -43,9 +46,10 @@ use Illuminate\Validation\ValidationException;
  * wajib template/unit aktif se-scope.
  *
  * Mutasi dijalankan dalam runWith(scope revisi, aktor) agar
- * observer audit generik menulis actor_id/scope yang benar; tidak
- * ada event audit eksplisit pada service ini sehingga observer
- * tetap satu baris per perubahan record.
+ * observer audit generik menulis actor_id/scope yang benar.
+ * Transisi approval (Task 6) menulis tepat satu baris audit manual
+ * per transisi bisnis (submitted/approved/rejected/superseded)
+ * dengan observer generik ditekan pada instance yang sama.
  */
 class RabRevisionService
 {
@@ -53,6 +57,8 @@ class RabRevisionService
 
     public function __construct(
         private readonly CompanyContext $companyContext,
+        private readonly ApprovalService $approvalService,
+        private readonly AuditLogger $auditLogger,
     ) {}
 
     /**
@@ -429,6 +435,278 @@ class RabRevisionService
 
                     return $copy->fresh() ?? $copy;
                 });
+            },
+        );
+    }
+
+    /**
+     * Ajukan revisi untuk approval multi-subjek (subject_key
+     * `rab_revision`).
+     *
+     * Revisi Draft/Rejected: validasi item (minimal 1 item; setiap
+     * volume > 0 dan total > 0), transisi ke Submitted dengan satu
+     * baris audit manual `submitted` (observer generik ditekan), dan
+     * ApprovalService::submit dilakukan dalam SATU transaksi —
+     * kegagalan resolusi chain (APPROVAL_CHAIN_NOT_CONFIGURED) atau
+     * guard APPROVAL_ALREADY_PENDING membatalkan status dan audit.
+     * Revisi Submitted didelegasikan langsung ke ApprovalService::
+     * submit tanpa mengubah status (normalnya melempar
+     * APPROVAL_ALREADY_PENDING). Approved/Superseded tidak dapat
+     * diajukan ulang.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict revisi
+     * @throws DomainException RAB_REVISION_EMPTY | RAB_REVISION_INVALID_ITEMS | RAB_REVISION_NOT_SUBMITTABLE | APPROVAL_CHAIN_NOT_CONFIGURED | APPROVAL_ALREADY_PENDING
+     */
+    public function submitForApproval(int $revisionId, User $actor): ApprovalRequest
+    {
+        $revision = $this->findRevision($revisionId);
+        $this->assertWithinStrictScope($actor, $revision);
+
+        if (in_array($revision->status, [RabRevision::STATUS_APPROVED, RabRevision::STATUS_SUPERSEDED], true)) {
+            throw new DomainException('RAB_REVISION_NOT_SUBMITTABLE');
+        }
+
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        if ($revision->status === RabRevision::STATUS_SUBMITTED) {
+            return $this->approvalService->submit(RabRevision::class, $revisionId, 'rab_revision', $actorId);
+        }
+
+        $companyId = (int) $revision->company_id;
+        $branchId = $revision->branch_id !== null ? (int) $revision->branch_id : null;
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            function () use ($revisionId, $actorId): ApprovalRequest {
+                return DB::transaction(function () use ($revisionId, $actorId): ApprovalRequest {
+                    /** @var RabRevision $locked */
+                    $locked = RabRevision::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->whereKey($revisionId)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    if (in_array($locked->status, [RabRevision::STATUS_APPROVED, RabRevision::STATUS_SUPERSEDED], true)) {
+                        throw new DomainException('RAB_REVISION_NOT_SUBMITTABLE');
+                    }
+
+                    if ($locked->status === RabRevision::STATUS_SUBMITTED) {
+                        return $this->approvalService->submit(RabRevision::class, $revisionId, 'rab_revision', $actorId);
+                    }
+
+                    $this->assertSubmittableItems($locked);
+
+                    $beforeStatus = (string) $locked->status;
+                    $locked->status = RabRevision::STATUS_SUBMITTED;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'submitted', ['status' => $beforeStatus], [
+                        'status' => RabRevision::STATUS_SUBMITTED,
+                    ], $actorId);
+
+                    return $this->approvalService->submit(RabRevision::class, $revisionId, 'rab_revision', $actorId);
+                });
+            },
+        );
+    }
+
+    /**
+     * Finalisasi approval: revisi ini menjadi Approved (+approved_by,
+     * approved_at, rejection_reason dikosongkan) dan setiap revisi
+     * Approved lain pada proyek yang sama menjadi Superseded (hanya
+     * status yang berubah) dalam transaksi yang sama — tepat satu
+     * revisi Approved per proyek setiap saat. Satu baris audit manual
+     * per transisi (`approved` pada revisi ini, `superseded` pada
+     * tiap revisi lama); observer generik ditekan. Hanya dipanggil
+     * handler approval, tidak oleh resource.
+     *
+     * @throws DomainException RAB_REVISION_NOT_SUBMITTED Bila status revisi bukan Submitted
+     */
+    public function markApprovedByApproval(ApprovalRequest $request, int $actorId): void
+    {
+        $revision = $this->findRevision((int) $request->subject_id);
+
+        $this->companyContext->runWith(
+            (int) $revision->company_id,
+            $revision->branch_id !== null ? (int) $revision->branch_id : null,
+            $actorId,
+            function () use ($request, $actorId): void {
+                DB::transaction(function () use ($request, $actorId): void {
+                    /** @var RabRevision $locked */
+                    $locked = RabRevision::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->whereKey((int) $request->subject_id)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    $this->assertSubmitted($locked);
+
+                    $previousApproved = RabRevision::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->where('project_id', (int) $locked->project_id)
+                        ->where('status', RabRevision::STATUS_APPROVED)
+                        ->whereKeyNot((int) $locked->id)
+                        ->lockForUpdate()
+                        ->get();
+
+                    foreach ($previousApproved as $previous) {
+                        $previous->status = RabRevision::STATUS_SUPERSEDED;
+                        $previous->suppressNextAuditLog();
+                        $previous->save();
+
+                        $this->writeAudit($previous, 'superseded', [
+                            'status' => RabRevision::STATUS_APPROVED,
+                        ], [
+                            'status' => RabRevision::STATUS_SUPERSEDED,
+                        ], $actorId, ['superseded_by_rab_revision_id' => (int) $locked->id]);
+                    }
+
+                    $approvedAt = now();
+                    $locked->status = RabRevision::STATUS_APPROVED;
+                    $locked->approved_by = $actorId;
+                    $locked->approved_at = $approvedAt;
+                    $locked->rejection_reason = null;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'approved', [
+                        'status' => RabRevision::STATUS_SUBMITTED,
+                    ], [
+                        'status' => RabRevision::STATUS_APPROVED,
+                        'approved_by' => $actorId,
+                        'approved_at' => $approvedAt->format('Y-m-d H:i:s'),
+                    ], $actorId);
+                });
+            },
+        );
+    }
+
+    /**
+     * Finalisasi penolakan: revisi kembali ke Draft dengan
+     * rejection_reason tersimpan (ruling dispatch Task 6 — revisi
+     * dapat diedit dan diajukan ulang; teks brief semula menetapkan
+     * status Rejected), satu baris audit manual `rejected`, observer
+     * generik ditekan. Hanya dipanggil handler approval.
+     *
+     * @throws DomainException RAB_REVISION_NOT_SUBMITTED Bila status revisi bukan Submitted
+     * @throws ValidationException Bila alasan kosong
+     */
+    public function markRejectedByApproval(ApprovalRequest $request, int $actorId, string $reason): void
+    {
+        $trimmedReason = trim($reason);
+
+        if ($trimmedReason === '') {
+            throw ValidationException::withMessages([
+                'rejection_reason' => ['Alasan penolakan wajib diisi.'],
+            ]);
+        }
+
+        $revision = $this->findRevision((int) $request->subject_id);
+
+        $this->companyContext->runWith(
+            (int) $revision->company_id,
+            $revision->branch_id !== null ? (int) $revision->branch_id : null,
+            $actorId,
+            function () use ($request, $actorId, $trimmedReason): void {
+                DB::transaction(function () use ($request, $actorId, $trimmedReason): void {
+                    /** @var RabRevision $locked */
+                    $locked = RabRevision::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->whereKey((int) $request->subject_id)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    $this->assertSubmitted($locked);
+
+                    $locked->status = RabRevision::STATUS_DRAFT;
+                    $locked->rejection_reason = $trimmedReason;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'rejected', [
+                        'status' => RabRevision::STATUS_SUBMITTED,
+                    ], [
+                        'status' => RabRevision::STATUS_DRAFT,
+                        'rejection_reason' => $trimmedReason,
+                    ], $actorId);
+                });
+            },
+        );
+    }
+
+    /**
+     * @throws DomainException RAB_REVISION_EMPTY Bila tidak ada item; RAB_REVISION_INVALID_ITEMS Bila volume item <= 0 atau total revisi <= 0
+     */
+    private function assertSubmittableItems(RabRevision $revision): void
+    {
+        $items = RabItem::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('rab_revision_id', (int) $revision->id)
+            ->orderBy('id')
+            ->get();
+
+        if ($items->isEmpty()) {
+            throw new DomainException('RAB_REVISION_EMPTY');
+        }
+
+        $total = '0.00';
+
+        foreach ($items as $item) {
+            if (bccomp(bcadd((string) $item->volume, '0', 4), '0', 4) <= 0) {
+                throw new DomainException('RAB_REVISION_INVALID_ITEMS');
+            }
+
+            $total = bcadd($total, $item->computedAmount(), 2);
+        }
+
+        if (bccomp($total, '0', 2) <= 0) {
+            throw new DomainException('RAB_REVISION_INVALID_ITEMS');
+        }
+    }
+
+    /**
+     * @throws DomainException RAB_REVISION_NOT_SUBMITTED Bila status revisi bukan Submitted
+     */
+    private function assertSubmitted(RabRevision $revision): void
+    {
+        if ($revision->status !== RabRevision::STATUS_SUBMITTED) {
+            throw new DomainException('RAB_REVISION_NOT_SUBMITTED');
+        }
+    }
+
+    /**
+     * Tulis satu baris audit domain yang ter-scope company/branch
+     * revisi dengan aktor eksplisit, dalam runWith scope revisi
+     * (pola DocumentAttachmentService::writeAudit).
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     * @param  array<string, mixed>|null  $context
+     */
+    private function writeAudit(RabRevision $revision, string $event, array $before, array $after, int $actorId, ?array $context = null): void
+    {
+        $this->companyContext->runWith(
+            (int) $revision->company_id,
+            $revision->branch_id !== null ? (int) $revision->branch_id : null,
+            $actorId,
+            function () use ($revision, $event, $before, $after, $actorId, $context): void {
+                $this->auditLogger->log(
+                    $event,
+                    RabRevision::class,
+                    (int) $revision->id,
+                    $before,
+                    $after,
+                    $actorId,
+                    $context,
+                );
             },
         );
     }

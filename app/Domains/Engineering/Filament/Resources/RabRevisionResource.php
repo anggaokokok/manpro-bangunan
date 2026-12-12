@@ -5,15 +5,20 @@ namespace App\Domains\Engineering\Filament\Resources;
 use App\Domains\Engineering\Filament\Resources\Pages\CreateRabRevision;
 use App\Domains\Engineering\Filament\Resources\Pages\ListRabRevisions;
 use App\Domains\Engineering\Models\RabRevision;
+use App\Domains\Engineering\Services\RabRevisionService;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use DomainException;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Tables\Actions\Action;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
 
@@ -31,9 +36,11 @@ use Illuminate\Validation\ValidationException;
  * (branch null).
  *
  * Tidak ada halaman edit/hapus pada tahap ini: service belum
- * memiliki method pengubah revisi, transisi status adalah milik
- * approval Task 6, dan aksi hapus revisi tidak disediakan. Status
- * serta total nominal/bobot hanya ditampilkan read-only.
+ * memiliki method pengubah revisi, dan aksi hapus revisi tidak
+ * disediakan. Aksi tabel submit_approval (Task 6) mengajukan
+ * revisi Draft/Rejected ke ApprovalService; tidak ada aksi
+ * approve/reject di resource ini. Status serta total
+ * nominal/bobot hanya ditampilkan read-only.
  */
 class RabRevisionResource extends Resource
 {
@@ -193,11 +200,74 @@ class RabRevisionResource extends Resource
                 //
             ])
             ->actions([
-                //
+                // Tidak ada aksi approve/reject di resource ini:
+                // keputusan hanya lewat ApprovalService dari inbox
+                // ApprovalRequestResource (handler Task 6 yang
+                // memfinalisasi revisi).
+                Action::make('submit_approval')
+                    ->label('Ajukan persetujuan')
+                    ->color('success')
+                    ->requiresConfirmation()
+                    ->visible(static function (RabRevision $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User
+                            && in_array($record->status, [RabRevision::STATUS_DRAFT, RabRevision::STATUS_REJECTED], true)
+                            && $user->can('engineering.rab-revisions.update')
+                            && app(ApprovalRequestPolicy::class)->submit($user, 'rab_revision');
+                    })
+                    ->action(static function (RabRevision $record): void {
+                        $actor = auth()->user();
+
+                        // Gerbang permission update revisi + gerbang
+                        // pengajuan approval (ruling P-22); service
+                        // memeriksa ulang scope strict terhadap revisi.
+                        if (! $actor instanceof User
+                            || ! $actor->can('engineering.rab-revisions.update')
+                            || ! app(ApprovalRequestPolicy::class)->submit($actor, 'rab_revision')) {
+                            abort(403);
+                        }
+
+                        static::runTransition(
+                            static fn (): mixed => app(RabRevisionService::class)
+                                ->submitForApproval((int) $record->getKey(), $actor),
+                            'Revisi RAB berhasil diajukan untuk persetujuan.',
+                        );
+                    }),
             ])
             ->bulkActions([
                 //
             ]);
+    }
+
+    /**
+     * Jalankan transisi service dan laporkan hasilnya sebagai
+     * notifikasi (pola DocumentAttachmentResource::runTransition).
+     */
+    private static function runTransition(callable $transition, string $successMessage): void
+    {
+        try {
+            $transition();
+            Notification::make()
+                ->title($successMessage)
+                ->success()
+                ->send();
+        } catch (ValidationException $e) {
+            Notification::make()
+                ->title($e->getMessage())
+                ->danger()
+                ->send();
+        } catch (DomainException $e) {
+            Notification::make()
+                ->title($e->getMessage())
+                ->danger()
+                ->send();
+        } catch (AuthorizationException) {
+            Notification::make()
+                ->title('Anda tidak berhak mengajukan revisi ini.')
+                ->danger()
+                ->send();
+        }
     }
 
     /**

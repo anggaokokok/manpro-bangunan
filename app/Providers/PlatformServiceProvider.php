@@ -18,6 +18,7 @@ use App\Domains\Contract\Policies\TenderParticipantPolicy;
 use App\Domains\Contract\Policies\TenderPolicy;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Policies\DocumentAttachmentPolicy;
+use App\Domains\Engineering\Approvals\RabRevisionApprovalHandler;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Engineering\Policies\RabItemPolicy;
@@ -85,6 +86,11 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(TenderClarification::class, TenderClarificationPolicy::class);
         Gate::policy(RabRevision::class, RabRevisionPolicy::class);
         Gate::policy(RabItem::class, RabItemPolicy::class);
+
+        app(ApprovalSubjectHandlerRegistry::class)->register(
+            RabRevision::class,
+            app(RabRevisionApprovalHandler::class),
+        );
 
         if ($this->app->runningInConsole()) {
             $this->commands([BackupCommand::class, RestoreTestCommand::class]);
