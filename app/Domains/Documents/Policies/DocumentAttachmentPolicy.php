@@ -9,8 +9,11 @@ use App\Domains\Master\Models\User;
  * Gerbang lampiran: viewAny/view/create/update oleh
  * documents.attachments.manage, approve oleh
  * documents.attachments.approve — selalu plus scope company/branch
- * aktor terhadap subjek. Aksi Reject resource memakai gerbang approve
- * yang sama; aksi Submit memakai gerbang update.
+ * aktor terhadap subjek. Aksi Submit lampiran dan pengajuan
+ * persetujuan pada resource memakai gerbang update; keputusan
+ * approve/reject tidak lagi lewat gerbang ini dari resource
+ * (P-17: hanya ApprovalService dari inbox ApprovalRequestResource,
+ * digerbang ApprovalRequestPolicy).
  *
  * Scope mengikuti semantik baris company-wide pada pola T5/T4:
  * aktor platform (company_id null) melihat semua; aktor terikat hanya

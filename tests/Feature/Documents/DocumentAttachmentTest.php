@@ -11,6 +11,8 @@ use App\Domains\Documents\Services\DocumentAttachmentService;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Approvals\Models\ApprovalRequest;
+use App\Domains\Platform\Approvals\Services\ApprovalConfigService;
 use App\Domains\Platform\Audit\Models\AuditLog;
 use App\Domains\Platform\Support\MissingCompanyContextException;
 use Database\Seeders\RolesPermissionsSeeder;
@@ -271,8 +273,13 @@ class DocumentAttachmentTest extends TestCase
         ]);
     }
 
-    public function test_filament_submit_and_approve_actions_call_service_for_permitted_actor_within_scope(): void
+    public function test_filament_submit_action_and_approval_submission_call_services_for_permitted_actor_within_scope(): void
     {
+        // P-17 (Task 8): tidak ada lagi aksi Approve/Reject langsung di
+        // resource lampiran. Submit lampiran (Draft -> Submitted)
+        // tetap lewat DocumentAttachmentService; keputusan akhir
+        // hanya lewat ApprovalService dari inbox (dibuktikan di
+        // ApprovalEngineTest). Resource lampiran hanya mengajukan.
         $this->seed(RolesPermissionsSeeder::class);
         Storage::fake('s3');
 
@@ -284,8 +291,14 @@ class DocumentAttachmentTest extends TestCase
         ]);
         $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => null]);
         $actor->givePermissionTo('documents.attachments.manage');
-        $actor->givePermissionTo('documents.attachments.approve');
+        $actor->givePermissionTo('approvals.requests.submit');
         $this->actingAs($actor);
+
+        app(ApprovalConfigService::class)
+            ->seedDefault('document_attachment', $company->id, [
+                ['role' => 'Project Manager', 'label' => 'Project Manager'],
+                ['role' => 'Direksi', 'label' => 'Direksi'],
+            ]);
 
         Livewire::test(ListDocumentAttachments::class)
             ->assertTableActionVisible('submit', $draft)
@@ -294,22 +307,30 @@ class DocumentAttachmentTest extends TestCase
         $this->assertSame('Submitted', $draft->fresh()->status);
 
         Livewire::test(ListDocumentAttachments::class)
-            ->assertTableActionVisible('approve', $draft)
-            ->callTableAction('approve', $draft);
+            ->assertTableActionDoesNotExist('approve')
+            ->assertTableActionDoesNotExist('reject')
+            ->assertTableActionVisible('submit_approval', $draft)
+            ->callTableAction('submit_approval', $draft);
 
-        $draft->refresh();
-        $this->assertSame('Approved', $draft->status);
-        $this->assertSame($actor->id, (int) $draft->approved_by);
-        $this->assertDatabaseHas('audit_logs', [
-            'auditable_type' => DocumentAttachment::class,
-            'auditable_id' => $draft->id,
-            'event' => 'approved',
+        // Pengajuan tercatat, lampiran tetap Submitted sampai rantai
+        // diputus lewat ApprovalService dari inbox.
+        $this->assertSame('Submitted', $draft->fresh()->status);
+        $this->assertDatabaseHas('approval_requests', [
             'company_id' => $company->id,
-            'actor_id' => $actor->id,
+            'subject_type' => DocumentAttachment::class,
+            'subject_id' => $draft->id,
+            'subject_key' => 'document_attachment',
+            'submitted_by' => $actor->id,
+            'status' => 'Pending',
         ]);
+        $this->assertSame(2, ApprovalRequest::query()
+            ->where('subject_id', $draft->id)
+            ->sole()
+            ->steps()
+            ->count());
     }
 
-    public function test_filament_approve_and_reject_actions_are_hidden_without_approve_permission(): void
+    public function test_filament_submit_approval_action_is_hidden_without_submit_permission(): void
     {
         $this->seed(RolesPermissionsSeeder::class);
 
@@ -323,13 +344,15 @@ class DocumentAttachmentTest extends TestCase
         $actor->givePermissionTo('documents.attachments.manage');
         $this->actingAs($actor);
 
-        $this->assertFalse($actor->can('approve', $submitted));
-
+        // Tanpa approvals.requests.submit pengajuan tidak ditawarkan;
+        // aksi keputusan langsung memang tidak ada sama sekali.
         Livewire::test(ListDocumentAttachments::class)
-            ->assertTableActionHidden('approve', $submitted)
-            ->assertTableActionHidden('reject', $submitted);
+            ->assertTableActionHidden('submit_approval', $submitted)
+            ->assertTableActionDoesNotExist('approve')
+            ->assertTableActionDoesNotExist('reject');
 
         $this->assertSame('Submitted', $submitted->fresh()->status);
+        $this->assertDatabaseCount('approval_requests', 0);
     }
 
     public function test_filament_create_page_attaches_uploaded_file_as_draft_for_bound_actor(): void

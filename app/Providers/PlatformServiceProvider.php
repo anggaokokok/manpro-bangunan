@@ -12,6 +12,12 @@ use App\Domains\Master\Policies\BranchPolicy;
 use App\Domains\Master\Policies\CompanyPolicy;
 use App\Domains\Master\Policies\RolePolicy;
 use App\Domains\Master\Policies\UserPolicy;
+use App\Domains\Platform\Approvals\Models\ApprovalChainConfig;
+use App\Domains\Platform\Approvals\Models\ApprovalDelegation;
+use App\Domains\Platform\Approvals\Models\ApprovalRequest;
+use App\Domains\Platform\Approvals\Policies\ApprovalChainConfigPolicy;
+use App\Domains\Platform\Approvals\Policies\ApprovalDelegationPolicy;
+use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use App\Domains\Platform\Audit\Models\AuditLog;
 use App\Domains\Platform\Audit\Policies\AuditLogPolicy;
 use App\Domains\Platform\Numbering\Models\DocumentNumberTemplate;
@@ -45,6 +51,9 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(DocumentNumberTemplate::class, DocumentNumberTemplatePolicy::class);
         Gate::policy(ProjectPeriod::class, ProjectPeriodPolicy::class);
         Gate::policy(DocumentAttachment::class, DocumentAttachmentPolicy::class);
+        Gate::policy(ApprovalRequest::class, ApprovalRequestPolicy::class);
+        Gate::policy(ApprovalChainConfig::class, ApprovalChainConfigPolicy::class);
+        Gate::policy(ApprovalDelegation::class, ApprovalDelegationPolicy::class);
 
         Gate::before(function (mixed $user, string $ability): ?bool {
             if ($user instanceof User

@@ -7,6 +7,9 @@ use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
 use App\Domains\Master\Filament\Resources\RoleResource;
 use App\Domains\Master\Filament\Resources\UserResource;
+use App\Domains\Platform\Approvals\Filament\Resources\ApprovalChainConfigResource;
+use App\Domains\Platform\Approvals\Filament\Resources\ApprovalDelegationResource;
+use App\Domains\Platform\Approvals\Filament\Resources\ApprovalRequestResource;
 use App\Domains\Platform\Audit\Filament\Resources\AuditLogResource;
 use App\Domains\Platform\Http\Middleware\SetCompanyContext;
 use App\Domains\Platform\Numbering\Filament\Resources\DocumentNumberTemplateResource;
@@ -49,6 +52,9 @@ class AdminPanelProvider extends PanelProvider
                 DocumentNumberTemplateResource::class,
                 ProjectPeriodResource::class,
                 DocumentAttachmentResource::class,
+                ApprovalRequestResource::class,
+                ApprovalChainConfigResource::class,
+                ApprovalDelegationResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

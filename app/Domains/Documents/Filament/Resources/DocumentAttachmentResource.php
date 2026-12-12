@@ -8,6 +8,8 @@ use App\Domains\Documents\Filament\Resources\Pages\ListDocumentAttachments;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Services\DocumentAttachmentService;
 use App\Domains\Master\Models\Company;
+use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
+use App\Domains\Platform\Approvals\Services\ApprovalService;
 use App\Domains\Master\Models\User;
 use DomainException;
 use Filament\Actions\Action;
@@ -34,11 +36,14 @@ use Illuminate\Validation\ValidationException;
  * register, revisi, penanda submit/approve, supersedes) tidak dapat
  * diubah dari form edit — transisi status hanya lewat service.
  *
- * BATAS SEMENTARA (ruling P-17): aksi Approve/Reject langsung di
- * resource ini hanya untuk Task 7. Task 8 WAJIB menghapusnya dan
- * mengganti dengan pengajuan via ApprovalService::submit;
- * markApproved hanya boleh dipanggil jalur ApprovalService setelah
- * Task 8. Jangan perluas jalur langsung ini.
+ * Keputusan akhir lampiran (ruling P-17, Task 8): tidak ada aksi
+ * Approve/Reject langsung di resource ini. Aksi "Ajukan persetujuan"
+ * hanya mengajukan ApprovalService::submit (dengan gerbang
+ * ApprovalRequestPolicy::submit dipanggil eksplisit); keputusan
+ * Approve/Reject hanya dari inbox ApprovalRequestResource lewat
+ * ApprovalService, dan hanya jalur itulah yang boleh memanggil
+ * DocumentAttachmentService::markApproved/reject sebagai transisi
+ * final.
  */
 class DocumentAttachmentResource extends Resource
 {
@@ -209,7 +214,7 @@ class DocumentAttachmentResource extends Resource
                     ])
                     ->disabled()
                     ->visibleOn('edit')
-                    ->helperText('Hanya berubah lewat aksi Submit/Approve/Reject (service).'),
+                    ->helperText('Berubah lewat aksi Submit lampiran, pengajuan persetujuan, dan keputusan ApprovalService.'),
                 TextInput::make('register_number')
                     ->label('Nomor register')
                     ->disabled()
@@ -290,8 +295,12 @@ class DocumentAttachmentResource extends Resource
                 //
             ])
             ->actions([
-                // Aksi langsung di bawah adalah jalur SEMENTARA Task 7
-                // (P-17): Task 8 menggantinya dengan ApprovalService.
+                // P-17 (Task 8): tidak ada aksi Approve/Reject langsung
+                // di sini — keputusan hanya lewat ApprovalService dari
+                // inbox ApprovalRequestResource. Aksi submit di bawah
+                // adalah transisi Draft -> Submitted milik lampiran
+                // sendiri; aksi submit_approval mengajukannya ke
+                // mesin persetujuan.
                 Action::make('submit')
                     ->label('Submit')
                     ->color('warning')
@@ -316,8 +325,8 @@ class DocumentAttachmentResource extends Resource
                             'Lampiran berhasil disubmit.',
                         );
                     }),
-                Action::make('approve')
-                    ->label('Approve')
+                Action::make('submit_approval')
+                    ->label('Ajukan persetujuan')
                     ->color('success')
                     ->requiresConfirmation()
                     ->visible(static function (DocumentAttachment $record): bool {
@@ -325,48 +334,30 @@ class DocumentAttachmentResource extends Resource
 
                         return $record->status === DocumentAttachment::STATUS_SUBMITTED
                             && $user instanceof User
-                            && $user->can('approve', $record);
+                            && $user->can('update', $record)
+                            && app(ApprovalRequestPolicy::class)->submit($user, 'document_attachment');
                     })
                     ->action(static function (DocumentAttachment $record): void {
                         $actor = auth()->user();
 
-                        if (! $actor instanceof User || ! $actor->can('approve', $record)) {
+                        // Gerbang subjek (update lampiran) + gerbang
+                        // pengajuan approval dipanggil eksplisit dari
+                        // policy-nya (ruling P-22) — bukan konvensi
+                        // ability yang tidak ada untuk subject_key.
+                        if (! $actor instanceof User
+                            || ! $actor->can('update', $record)
+                            || ! app(ApprovalRequestPolicy::class)->submit($actor, 'document_attachment')) {
                             abort(403);
                         }
 
                         static::runTransition(
-                            static fn (): DocumentAttachment => app(DocumentAttachmentService::class)
-                                ->markApproved((int) $record->getKey(), (int) $actor->getAuthIdentifier()),
-                            'Lampiran berhasil diapprove.',
-                        );
-                    }),
-                Action::make('reject')
-                    ->label('Reject')
-                    ->color('danger')
-                    ->form([
-                        TextInput::make('reason')
-                            ->label('Alasan penolakan')
-                            ->required()
-                            ->maxLength(1000),
-                    ])
-                    ->visible(static function (DocumentAttachment $record): bool {
-                        $user = auth()->user();
-
-                        return $record->status === DocumentAttachment::STATUS_SUBMITTED
-                            && $user instanceof User
-                            && $user->can('approve', $record);
-                    })
-                    ->action(static function (DocumentAttachment $record, array $data): void {
-                        $actor = auth()->user();
-
-                        if (! $actor instanceof User || ! $actor->can('approve', $record)) {
-                            abort(403);
-                        }
-
-                        static::runTransition(
-                            static fn (): DocumentAttachment => app(DocumentAttachmentService::class)
-                                ->reject((int) $record->getKey(), (int) $actor->getAuthIdentifier(), (string) ($data['reason'] ?? '')),
-                            'Lampiran berhasil direject.',
+                            static fn (): mixed => app(ApprovalService::class)->submit(
+                                DocumentAttachment::class,
+                                (int) $record->getKey(),
+                                'document_attachment',
+                                (int) $actor->getAuthIdentifier(),
+                            ),
+                            'Lampiran berhasil diajukan untuk persetujuan.',
                         );
                     }),
                 EditAction::make(),

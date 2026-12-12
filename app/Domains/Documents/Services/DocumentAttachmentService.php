@@ -32,9 +32,12 @@ use Illuminate\Validation\ValidationException;
  * kolom scope tersebut, sama seperti visibilitas attachment-nya dinilai
  * DocumentAttachmentPolicy.
  *
- * Batas Task 7 (P-17): markApproved()/reject() saat ini juga dipanggil
- * aksi langsung Filament; Task 8 menghapus jalur itu — setelah Task 8
- * markApproved hanya boleh lewat ApprovalService::submit().
+ * Batas P-17 (Task 8): markApproved()/reject() sebagai transisi
+ * final hanya boleh dipanggil lewat ApprovalService (mesin
+ * persetujuan terkonfigurasi, termasuk cek maker!=checker dan
+ * scope di service itu). Resource Filament lampiran hanya dapat
+ * mengajukan (ApprovalService::submit), tidak lagi memutuskan
+ * langsung.
  */
 class DocumentAttachmentService
 {
@@ -163,9 +166,8 @@ class DocumentAttachmentService
 
     /**
      * Submitted -> Approved (+approved_by, +approved_at), audit `approved`.
-     * Dipanggil ApprovalService saat approval selesai (Task 8); pada
-     * Task 7 resource Filament juga memanggilnya langsung (sementara,
-     * lihat batas P-17 pada docblock class).
+     * Hanya dipanggil ApprovalService saat approval selesai (P-17);
+     * lihat batas pada docblock class.
      *
      * @throws InvalidDocumentAttachmentStatusException ATTACHMENT_NOT_APPROVABLE bila status bukan Submitted
      */
