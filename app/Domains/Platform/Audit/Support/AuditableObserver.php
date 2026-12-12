@@ -45,14 +45,23 @@ class AuditableObserver
             return;
         }
 
-        $before = array_intersect_key($model->getOriginal(), $changes);
+        // Cabang eksplisit Task 10: perubahan yang satu-satunya atribut
+        // bisnisnya adalah is_critical (mengabaikan updated_at mekanis)
+        // ditulis sebagai satu event criticality_changed — bukan baris
+        // updated generik (prinsip satu baris per perubahan bisnis).
+        $businessChanges = array_diff_key($changes, ['updated_at' => true]);
+        $isCriticalityOnly = array_keys($businessChanges) === ['is_critical'];
+        $event = $isCriticalityOnly ? 'criticality_changed' : 'updated';
+        $payloadChanges = $isCriticalityOnly ? $businessChanges : $changes;
+
+        $before = array_intersect_key($model->getOriginal(), $payloadChanges);
 
         $this->logger()->log(
-            'updated',
+            $event,
             $model->getMorphClass(),
             (int) $model->getKey(),
             $before,
-            $changes,
+            $payloadChanges,
             $this->actorId(),
         );
     }

@@ -119,11 +119,15 @@ class MasterPartiesTest extends TestCase
             }
         }
 
+        // Test ini hanya mengunci 20 permission pihak Task 9. Permission
+        // master.* lain ditambahkan task pemilik berikutnya (mis. units/
+        // categories/materials pada Task 10) dan diasertakan di test
+        // task masing-masing, agar penambahan itu tidak mematahkan test ini.
         $this->assertSame(
             $expected,
             array_values(array_filter(
                 PermissionCatalog::all(),
-                fn (string $permission): bool => str_starts_with($permission, 'master.')
+                fn (string $permission): bool => in_array($permission, $expected, true)
             ))
         );
     }

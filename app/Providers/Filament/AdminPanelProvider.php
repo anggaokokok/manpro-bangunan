@@ -7,8 +7,11 @@ use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
 use App\Domains\Master\Filament\Resources\EquipmentResource;
+use App\Domains\Master\Filament\Resources\MaterialCategoryResource;
+use App\Domains\Master\Filament\Resources\MaterialResource;
 use App\Domains\Master\Filament\Resources\SubcontractorResource;
 use App\Domains\Master\Filament\Resources\SupplierResource;
+use App\Domains\Master\Filament\Resources\UnitResource;
 use App\Domains\Master\Filament\Resources\WorkerResource;
 use App\Domains\Master\Filament\Resources\RoleResource;
 use App\Domains\Master\Filament\Resources\UserResource;
@@ -65,6 +68,9 @@ class AdminPanelProvider extends PanelProvider
                 SubcontractorResource::class,
                 WorkerResource::class,
                 EquipmentResource::class,
+                UnitResource::class,
+                MaterialCategoryResource::class,
+                MaterialResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
