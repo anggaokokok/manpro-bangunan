@@ -166,4 +166,18 @@ class RabItem extends Model
     {
         return $this->morphMany(DocumentAttachment::class, 'attachable');
     }
+
+    /**
+     * Spesifikasi teknis berversi yang menempel pada item ini,
+     * terbaru dulu; histori penuh (termasuk Superseded) tetap
+     * dapat diquery dari relasi ini.
+     *
+     * @return MorphMany<DocumentAttachment, $this>
+     */
+    public function technicalSpecifications(): MorphMany
+    {
+        return $this->morphMany(DocumentAttachment::class, 'attachable')
+            ->where('type', 'technical_specification')
+            ->orderByDesc('revision_number');
+    }
 }
