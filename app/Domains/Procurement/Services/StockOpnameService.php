@@ -50,12 +50,16 @@ use Illuminate\Validation\ValidationException;
  * `SHOP_DRAWING_ALREADY_PENDING`); brief/ruling tidak menamai kode
  * ini, dinyatakan eksplisit di sini dan di-pin test.
  *
- * Duplikat pool dalam satu opname (material + RabItem + currency;
- * RabItem null memakai sentinel berbeda di level aplikasi)
- * ditolak `STOCK_OPNAME_LINE_DUPLICATE` — pemeriksaan manual
- * service adalah penegak utamanya karena unique DB memperlakukan
- * null berbeda di PostgreSQL (C-11; constraint DB tetap dipasang
- * sebagai penegak kedua untuk baris ber-RabItem).
+ * Duplikat pool dalam satu opname adalah material + currency
+ * (pool proyek x material x mata uang mengikuti
+ * `StockService::onHandQuantity`); `rab_item_id` pada baris
+ * opname adalah atribusi saja, bukan dimensi pool — dua baris
+ * sepool yang hanya berbeda RabItem tetap duplikat dan ditolak
+ * `STOCK_OPNAME_LINE_DUPLICATE`. Pemeriksaan manual service
+ * adalah penegak utamanya karena unique DB memperlakukan
+ * null berbeda di PostgreSQL (C-11; constraint DB
+ * material+rab+currency tetap dipasang sebagai penegak kedua
+ * yang lebih lemah untuk baris ber-RabItem).
  *
  * Urutan `finalize()` dikunci (Interfaces Task 8 persis):
  * 1) muat opname; scope strict; proyek tidak Closed; status wajib
@@ -381,8 +385,8 @@ class StockOpnameService
      * se-scope proyek, RabItem bila terisi usable se-proyek,
      * currency non-kosong, counted_quantity skala 4 >= 0 pola field
      * `lines.{i}.counted_quantity` (bentuk eksponen ditolak sebelum
-     * bcmath), dan pool (material + RabItem + currency; RabItem
-     * null memakai sentinel aplikasi) tidak duplikat dalam payload.
+     * bcmath), dan pool (material + currency; RabItem hanya
+     * atribusi) tidak duplikat dalam payload.
      * Daftar kosong sah di sini (header-only Draft); penolakan
      * tanpa baris hidup di finalize (`STOCK_OPNAME_NO_LINES`).
      *
@@ -418,7 +422,11 @@ class StockOpnameService
             $currencyCode = $this->requireCurrencyCode($rawLine['currency_code'] ?? null, "lines.{$index}.currency_code");
             $countedQuantity = $this->requireNonNegativeCounted($rawLine['counted_quantity'] ?? null, "lines.{$index}.counted_quantity");
 
-            $poolKey = (int) $material->id.'|'.($rabItemId === null ? 'null' : (string) $rabItemId).'|'.$currencyCode;
+            // Kunci duplikat = pool material+currency saja: baris
+            // kedua sepool yang hanya berbeda rab_item_id (atribusi)
+            // tetap ditolak; snapshot/finalize selalu menghitung
+            // total pool proyek x material x mata uang.
+            $poolKey = (int) $material->id.'|'.$currencyCode;
 
             if (isset($seenPools[$poolKey])) {
                 throw new DomainException('STOCK_OPNAME_LINE_DUPLICATE');
@@ -496,9 +504,10 @@ class StockOpnameService
     }
 
     /**
-     * RabItem sub-pool opsional baris: kosong tetap null (pool
-     * proyek umum); terisi wajib usable se-proyek tidak terarsip
-     * (pola StockService::resolveUsableRabItem).
+     * RabItem opsional baris: atribusi saja (bukan dimensi pool —
+     * hitung fisik selalu per pool proyek x material x mata uang);
+     * kosong tetap null; terisi wajib usable se-proyek tidak
+     * terarsip (pola StockService::resolveUsableRabItem).
      *
      * @throws DomainException RAB_ITEM_NOT_USABLE
      */

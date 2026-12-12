@@ -15,9 +15,12 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
  * Satu baris hitung fisik opname gudang: satu pool (material x
- * RabItem opsional x mata uang) per opname — keunikan ditegakkan
- * pemeriksaan manual di StockOpnameService untuk baris ber-RabItem
- * null (unique DB tidak menegakkannya di PostgreSQL, C-11).
+ * mata uang) per opname — `rab_item_id` hanya atribusi, bukan
+ * dimensi pool (hitung fisik selalu per pool proyek x material x
+ * mata uang). Keunikan pool ditegakkan pemeriksaan manual di
+ * StockOpnameService (unique DB material+rab+currency adalah
+ * penegak kedua yang lebih lemah dan tidak menegakkan baris
+ * ber-RabItem null di PostgreSQL, C-11).
  *
  * `counted_quantity` adalah hasil hitung fisik (>= 0).
  * `system_quantity` adalah snapshot saldo sistem pool dari ledger:
@@ -118,7 +121,7 @@ class StockOpnameLine extends Model
     }
 
     /**
-     * Sub-pool pekerjaan baris ini (null = pool proyek umum).
+     * Atribusi pekerjaan baris ini (null = tanpa atribusi; bukan dimensi pool).
      *
      * @return BelongsTo<RabItem, $this>
      */

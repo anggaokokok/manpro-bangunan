@@ -32,8 +32,8 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Resource opname gudang: opname Draft per proyek (select proyek
- * terbuka via closure; repeater baris per pool material/RabItem/
- * mata uang), difinalisasi dari halaman view lewat aksi
+ * terbuka via closure; repeater baris per pool material/mata uang
+ * — Item RAB hanya atribusi), difinalisasi dari halaman view lewat aksi
  * `finalize` yang memanggil StockOpnameService — adjustment stok
  * terbit hanya pada finalize di service. Edit Draft hanya
  * mengganti baris lewat `replaceLines`; header tampil disabled
@@ -106,7 +106,7 @@ class StockOpnameResource extends Resource
             'STOCK_OPNAME_NO_LINES' => 'Opname wajib memiliki minimal satu baris untuk difinalisasi.',
             'MATERIAL_NOT_USABLE' => 'Material tidak dapat dipakai untuk opname baru (tidak ada, terarsip, nonaktif, atau di luar scope proyek).',
             'RAB_ITEM_NOT_USABLE' => 'Item RAB tidak valid untuk proyek ini atau sudah terarsip.',
-            'STOCK_OPNAME_LINE_DUPLICATE' => 'Pool material/RabItem/mata uang yang sama hanya boleh satu baris per opname.',
+            'STOCK_OPNAME_LINE_DUPLICATE' => 'Pool material/mata uang yang sama hanya boleh satu baris per opname.',
             default => $e->getMessage() !== '' ? $e->getMessage() : 'Transisi ditolak oleh service opname.',
         };
     }
@@ -191,7 +191,7 @@ class StockOpnameResource extends Resource
                             ->nullable()
                             ->searchable()
                             ->preload()
-                            ->helperText('Kosong = pool proyek umum; terisi = sub-pool pekerjaan tersebut.'),
+                            ->helperText('Hanya jejak atribusi; hitung fisik selalu per pool proyek × material × mata uang.'),
                         TextInput::make('currency_code')
                             ->label('Mata uang pool')
                             ->required()
@@ -256,8 +256,8 @@ class StockOpnameResource extends Resource
                             ->label('Nama material')
                             ->placeholder('-'),
                         TextEntry::make('rabItem.code')
-                            ->label('Item RAB')
-                            ->placeholder('Pool proyek umum'),
+                            ->label('Item RAB (atribusi)')
+                            ->placeholder('-'),
                         TextEntry::make('currency_code')
                             ->label('Mata uang')
                             ->placeholder('-'),

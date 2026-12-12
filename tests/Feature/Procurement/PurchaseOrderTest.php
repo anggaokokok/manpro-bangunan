@@ -25,6 +25,7 @@ use App\Domains\Procurement\Filament\Resources\Pages\ListPurchaseOrders;
 use App\Domains\Procurement\Filament\Resources\Pages\ViewPurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrderLine;
+use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
 use App\Domains\Procurement\Services\MaterialApprovalService;
 use App\Domains\Procurement\Services\PurchaseOrderService;
@@ -978,10 +979,15 @@ class PurchaseOrderTest extends TestCase
             ]],
         ], $actor);
 
-        // MRQ induk di-cancel sesudah Draft dibuat (dari Submitted sah
-        // di Task 1): penerbitan PO wajib menolak fail-closed sebelum
-        // nomor (ruling re-check MRQ saat issue).
-        app(PurchaseRequestService::class)->cancel((int) $requestLine->purchase_request_id, $actor);
+        // MRQ induk berstatus Cancelled sesudah Draft dibuat:
+        // penerbitan PO wajib menolak fail-closed sebelum nomor
+        // (ruling re-check MRQ saat issue). Status diset langsung
+        // pada fixture karena PurchaseRequestService::cancel kini
+        // menolak MRQ yang dirujuk PO Draft/Issued/Completed
+        // (guard cancel MRQ ber-PO, final fix Tahap 4) — re-check
+        // di issue() tetap dipertahankan sebagai pertahanan
+        // berlapis untuk keadaan tersebut.
+        $requestLine->purchaseRequest->forceFill(['status' => PurchaseRequest::STATUS_CANCELLED])->saveQuietly();
 
         try {
             $poService->issue($draft->id, $actor);

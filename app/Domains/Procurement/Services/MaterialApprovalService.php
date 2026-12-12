@@ -170,8 +170,10 @@ class MaterialApprovalService
                 // membersihkan kunci itu sebelum exception diteruskan,
                 // agar tidak ada objek yatim (pola ShopDrawingService).
                 // Kegagalan sesudah attach() sukses (submit lampiran)
-                // tidak masuk cakupan ini: baris Submitted yang lahir
-                // dipertahankan dan tetap memenuhi gate sertifikat.
+                // tidak masuk cakupan ini: baris lampiran yang lahir
+                // dari attach() masih Draft sampai submit sukses,
+                // jadi ia dipertahankan sebagai Draft dan belum
+                // memenuhi gate sertifikat sampai submit sukses.
                 try {
                     $attachment = $this->attachmentService->attach(
                         MaterialApproval::class,

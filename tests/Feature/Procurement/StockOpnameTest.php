@@ -272,6 +272,75 @@ class StockOpnameTest extends TestCase
         $this->assertSame(2, $opname->lines()->count());
     }
 
+    public function test_multi_rab_same_pool_lines_are_rejected_on_create_and_replace(): void
+    {
+        [$company, $branch, $project, $unit, $material, $rabItem, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $service = app(StockOpnameService::class);
+        $secondRabItem = $this->rabItemForProject($company, $branch, $project, $unit);
+
+        // Kunci duplikat = pool material+currency: dua baris sepool
+        // yang hanya berbeda rab_item_id (atribusi) tetap ditolak
+        // pada createDraft, sebelum tulis apa pun.
+        try {
+            $service->createDraft([
+                'project_id' => $project->id, 'opname_date' => '2026-03-15',
+                'lines' => [
+                    ['material_id' => $material->id, 'rab_item_id' => $rabItem->id, 'currency_code' => 'IDR', 'counted_quantity' => '60.0000'],
+                    ['material_id' => $material->id, 'rab_item_id' => $secondRabItem->id, 'currency_code' => 'IDR', 'counted_quantity' => '40.0000'],
+                ],
+            ], $actor);
+            $this->fail('Dua baris sepool beda RabItem harus STOCK_OPNAME_LINE_DUPLICATE.');
+        } catch (DomainException $e) {
+            $this->assertSame('STOCK_OPNAME_LINE_DUPLICATE', $e->getMessage());
+        }
+        $this->assertSame(0, StockOpname::query()->count());
+
+        // Jalur replaceLines (resolveLines yang sama) juga menolak,
+        // dan baris Draft lama tak berubah.
+        $opname = $service->createDraft([
+            'project_id' => $project->id, 'opname_date' => '2026-03-15',
+            'lines' => [['material_id' => $material->id, 'rab_item_id' => $rabItem->id, 'currency_code' => 'IDR', 'counted_quantity' => '10.0000']],
+        ], $actor);
+        try {
+            $service->replaceLines($opname->id, [
+                ['material_id' => $material->id, 'rab_item_id' => $rabItem->id, 'currency_code' => 'IDR', 'counted_quantity' => '60.0000'],
+                ['material_id' => $material->id, 'rab_item_id' => $secondRabItem->id, 'currency_code' => 'IDR', 'counted_quantity' => '40.0000'],
+            ], $actor);
+            $this->fail('ReplaceLines dua baris sepool beda RabItem harus STOCK_OPNAME_LINE_DUPLICATE.');
+        } catch (DomainException $e) {
+            $this->assertSame('STOCK_OPNAME_LINE_DUPLICATE', $e->getMessage());
+        }
+        $line = $opname->fresh()->lines()->sole();
+        $this->assertSame('10.0000', $line->counted_quantity);
+        $this->assertSame((int) $rabItem->id, (int) $line->rab_item_id);
+    }
+
+    public function test_single_rab_line_counts_total_pool_at_finalize(): void
+    {
+        [$company, $branch, $project, $unit, $material, $rabItem, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $this->openPeriod($company, $branch, $project, 2026, 3);
+        $this->stockIn($company, $branch, $project, $material, '100.0000', '100.00', $actor);
+        $service = app(StockOpnameService::class);
+
+        // Satu baris ber-RabItem tetap menghitung pool total proyek
+        // (rab hanya atribusi): snapshot 100, bukan sub-pool RabItem.
+        $opname = $service->createDraft([
+            'project_id' => $project->id, 'opname_date' => '2026-03-15',
+            'lines' => [['material_id' => $material->id, 'rab_item_id' => $rabItem->id, 'currency_code' => 'IDR', 'counted_quantity' => '90.0000']],
+        ], $actor);
+        $this->assertSame('100.0000', $opname->lines()->sole()->system_quantity);
+
+        $service->finalize($opname->id, $actor);
+
+        $movement = StockMovement::query()->where('type', 'adjustment')->sole();
+        $this->assertSame('-10.0000', $movement->quantity);
+        $this->assertSame((int) $rabItem->id, (int) $movement->rab_item_id);
+        $this->assertSame('90.0000', app(StockService::class)->onHandQuantity($project->id, $material->id, 'IDR'));
+        $this->assertSame('100.0000', $opname->fresh()->lines()->sole()->system_quantity);
+    }
+
     public function test_closed_project_rejects_create_and_finalize(): void
     {
         [$company, $branch, $project, $unit, $material, $rabItem, $actor] = $this->scenario();

@@ -8,13 +8,17 @@ use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Material;
+use App\Domains\Master\Models\Supplier;
 use App\Domains\Master\Models\Unit;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Models\AuditLog;
 use App\Domains\Platform\Numbering\Models\IssuedDocumentNumber;
 use App\Domains\Procurement\Filament\Resources\Pages\CreatePurchaseRequest;
 use App\Domains\Procurement\Filament\Resources\Pages\EditPurchaseRequest;
+use App\Domains\Procurement\Models\PurchaseOrder;
+use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\PurchaseRequest;
+use App\Domains\Procurement\Services\PurchaseOrderService;
 use App\Domains\Procurement\Services\PurchaseRequestService;
 use Database\Seeders\RolesPermissionsSeeder;
 use DomainException;
@@ -162,6 +166,94 @@ class PurchaseRequestTest extends TestCase
             ->where('auditable_id', $pr->id)
             ->where('event', 'cancelled')
             ->count());
+    }
+
+    public function test_cancel_rejected_when_referenced_by_non_cancelled_purchase_order(): void
+    {
+        [$company, $branch, $project, $unit, $material, $actor] = $this->scenario();
+        $supplier = Supplier::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $this->useCompanyContext($actor);
+        $service = app(PurchaseRequestService::class);
+
+        $submittedMrq = function () use ($service, $project, $material, $actor): PurchaseRequest {
+            $pr = $service->create([
+                'project_id' => $project->id,
+                'lines' => [['material_id' => $material->id, 'quantity' => '100.0000', 'required_date' => '2026-03-05']],
+            ], $actor);
+            $service->submit($pr->id, $actor);
+
+            return $pr->fresh();
+        };
+
+        // MRQ tanpa PO tetap bisa di-cancel dari Submitted.
+        $free = $submittedMrq();
+        $service->cancel($free->id, $actor);
+        $this->assertSame('Cancelled', $free->fresh()->status);
+
+        // MRQ dirujuk baris PO Draft (dibuat lewat service PO) ->
+        // cancel ditolak fail-closed, status & audit tak berubah.
+        $draftMrq = $submittedMrq();
+        $draftPo = app(PurchaseOrderService::class)->createDraft([
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'order_date' => '2026-03-06',
+            'lines' => [[
+                'material_id' => $material->id,
+                'purchase_request_line_id' => $draftMrq->lines->sole()->id,
+                'quantity' => '10.0000', 'unit_price' => '1000.00',
+            ]],
+        ], $actor);
+        $this->assertSame('Draft', $draftPo->status);
+
+        try {
+            $service->cancel($draftMrq->id, $actor);
+            $this->fail('Cancel MRQ ber-PO Draft harus PURCHASE_REQUEST_INVALID_TRANSITION.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_REQUEST_INVALID_TRANSITION', $e->getMessage());
+        }
+        $this->assertSame('Submitted', $draftMrq->fresh()->status);
+        $this->assertSame(0, AuditLog::query()
+            ->where('auditable_type', PurchaseRequest::class)
+            ->where('auditable_id', $draftMrq->id)
+            ->where('event', 'cancelled')
+            ->count());
+
+        // MRQ dirujuk baris PO Issued -> cancel juga ditolak.
+        $issuedMrq = $submittedMrq();
+        $issuedPo = PurchaseOrder::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'status' => PurchaseOrder::STATUS_ISSUED,
+        ]);
+        PurchaseOrderLine::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'purchase_order_id' => $issuedPo->id,
+            'material_id' => $material->id, 'unit_id' => $unit->id,
+            'purchase_request_line_id' => $issuedMrq->lines->sole()->id,
+        ]);
+
+        try {
+            $service->cancel($issuedMrq->id, $actor);
+            $this->fail('Cancel MRQ ber-PO Issued harus PURCHASE_REQUEST_INVALID_TRANSITION.');
+        } catch (DomainException $e) {
+            $this->assertSame('PURCHASE_REQUEST_INVALID_TRANSITION', $e->getMessage());
+        }
+        $this->assertSame('Submitted', $issuedMrq->fresh()->status);
+
+        // Satu-satunya rujukan pada PO Cancelled tidak memblokir.
+        $cancelledMrq = $submittedMrq();
+        $cancelledPo = PurchaseOrder::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'project_id' => $project->id, 'supplier_id' => $supplier->id,
+            'status' => PurchaseOrder::STATUS_CANCELLED,
+        ]);
+        PurchaseOrderLine::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id,
+            'purchase_order_id' => $cancelledPo->id,
+            'material_id' => $material->id, 'unit_id' => $unit->id,
+            'purchase_request_line_id' => $cancelledMrq->lines->sole()->id,
+        ]);
+        $service->cancel($cancelledMrq->id, $actor);
+        $this->assertSame('Cancelled', $cancelledMrq->fresh()->status);
     }
 
     public function test_cross_project_rab_item_is_rejected(): void

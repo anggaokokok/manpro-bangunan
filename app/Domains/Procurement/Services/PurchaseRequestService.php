@@ -11,12 +11,15 @@ use App\Domains\Platform\Numbering\Services\DocumentNumberService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Procurement\Models\PurchaseOrder;
+use App\Domains\Procurement\Models\PurchaseOrderLine;
 use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
@@ -66,6 +69,10 @@ use Illuminate\Validation\ValidationException;
  *
  * submit hanya dari Draft, cancel hanya dari Draft/Submitted
  * (pelanggaran memakai `PURCHASE_REQUEST_INVALID_TRANSITION`).
+ * Cancel juga ditolak dengan kode yang sama (fail-closed) bila
+ * ada baris PO pada PO berstatus selain Cancelled (Draft/Issued/
+ * Completed) yang merujuk baris MRQ mana pun milik MRQ ini —
+ * MRQ ber-PO aktif tidak dapat di-cancel.
  * Setiap transisi menulis tepat satu baris audit manual (event
  * `submitted`/`cancelled`) dengan audit generik observer ditekan
  * lewat suppressNextAuditLog() — pola transisi Tahap 1–3.
@@ -283,6 +290,9 @@ class PurchaseRequestService
      * Batalkan MRQ: Draft/Submitted -> Cancelled, tepat satu
      * baris audit manual event `cancelled`. Baris MRQ berstatus
      * Cancelled tidak dapat dirujuk submittal/PO baru (Task 2–3).
+     * Cancel ditolak fail-closed (`PURCHASE_REQUEST_INVALID_TRANSITION`,
+     * kode transisi cancel existing) bila sudah dirujuk baris PO
+     * pada PO selain Cancelled — lihat docblock class.
      *
      * @throws AuthorizationException Bila aktor di luar scope strict header
      * @throws DomainException PROJECT_CLOSED | PURCHASE_REQUEST_INVALID_TRANSITION
@@ -299,6 +309,8 @@ class PurchaseRequestService
             throw new DomainException('PURCHASE_REQUEST_INVALID_TRANSITION');
         }
 
+        $this->assertNotReferencedByNonCancelledPurchaseOrder($purchaseRequest);
+
         $actorId = (int) $actor->getAuthIdentifier();
 
         return DB::transaction(function () use ($purchaseRequestId, $actor, $actorId): PurchaseRequest {
@@ -312,6 +324,10 @@ class PurchaseRequestService
                 && $locked->status !== PurchaseRequest::STATUS_SUBMITTED) {
                 throw new DomainException('PURCHASE_REQUEST_INVALID_TRANSITION');
             }
+
+            // Guard rujukan PO dijalankan ulang pada instance
+            // terkunci (keputusan otoritatif di dalam transaksi).
+            $this->assertNotReferencedByNonCancelledPurchaseOrder($locked);
 
             $beforeStatus = (string) $locked->status;
 
@@ -565,6 +581,45 @@ class PurchaseRequestService
         ]);
         $row->suppressNextAuditLog();
         $row->save();
+    }
+
+    /**
+     * Guard cancel MRQ ber-PO: tolak bila ada baris PO tidak
+     * terarsip pada PO (tidak terarsip lewat relasi) berstatus
+     * selain Cancelled (Draft/Issued/Completed — pola query
+     * `whereHas purchaseOrder status != Cancelled` di
+     * PurchaseOrderService) yang `purchase_request_line_id`-nya
+     * menunjuk baris MRQ mana pun milik MRQ ini. Id baris MRQ
+     * diambil tanpa filter terarsip agar rujukan apa pun tetap
+     * terdeteksi (fail-closed). Penolakan memakai
+     * `PURCHASE_REQUEST_INVALID_TRANSITION` — kode transisi
+     * cancel MRQ existing yang paling dekat, tanpa kode baru.
+     *
+     * @throws DomainException PURCHASE_REQUEST_INVALID_TRANSITION
+     */
+    private function assertNotReferencedByNonCancelledPurchaseOrder(PurchaseRequest $purchaseRequest): void
+    {
+        $requestLineIds = PurchaseRequestLine::query()
+            ->withoutGlobalScopes()
+            ->where('purchase_request_id', (int) $purchaseRequest->id)
+            ->pluck('id');
+
+        if ($requestLineIds->isEmpty()) {
+            return;
+        }
+
+        $referenced = PurchaseOrderLine::query()
+            ->withoutGlobalScopes()
+            ->whereNull('purchase_order_lines.deleted_at')
+            ->whereIn('purchase_request_line_id', $requestLineIds)
+            ->whereHas('purchaseOrder', static function (Builder $query): void {
+                $query->where('status', '!=', PurchaseOrder::STATUS_CANCELLED);
+            })
+            ->exists();
+
+        if ($referenced) {
+            throw new DomainException('PURCHASE_REQUEST_INVALID_TRANSITION');
+        }
     }
 
     /**
