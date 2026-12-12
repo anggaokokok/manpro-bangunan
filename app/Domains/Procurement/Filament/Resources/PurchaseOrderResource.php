@@ -6,6 +6,7 @@ use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Master\Models\Material;
+use App\Domains\Master\Models\Subcontractor;
 use App\Domains\Master\Models\Supplier;
 use App\Domains\Master\Models\User;
 use App\Domains\Procurement\Filament\Resources\Pages\CreatePurchaseOrder;
@@ -40,21 +41,27 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Resource PO material: pesanan Draft tanpa nomor, diterbitkan
- * lewat aksi `issue` (nomor P-12 + snapshot kurs di service) dan
- * dibatalkan lewat aksi `cancel` pada tabel dan halaman view
- * (Task 4; keduanya gated status + permission update, service
- * memeriksa ulang semuanya).
+ * Resource PO material dan subkon: pesanan Draft tanpa nomor,
+ * diterbitkan lewat aksi `issue` (nomor P-12 + snapshot kurs
+ * di service) dan dibatalkan lewat aksi `cancel` pada tabel
+ * dan halaman view (Task 4; keduanya gated status +
+ * permission update, service memeriksa ulang semuanya).
  *
- * Pembuatan berjalan lewat CreatePurchaseOrder yang memanggil
- * PurchaseOrderService::createDraft (proyek mengecualikan
- * Closed; supplier hanya opsi aktif se-scope proyek; repeater
- * `lines` diteruskan apa adanya); halaman edit hanya untuk
- * Draft dan memanggil updateDraftLines (header terpilih +
- * seluruh baris), menampilkan total turunan `totalAmount()`.
- * Halaman view menampilkan infolist header + baris dengan aksi
- * issue/cancel yang sama. Form tidak pernah menulis model
- * langsung.
+ * Pola form dua-jenis (Task 5): satu form create/edit dengan
+ * pemilih `type` (live, default material, disabled pada edit)
+ * — blok supplier + baris material/MRQ hanya untuk material,
+ * blok subkontraktor + `rab_item_id` wajib per baris hanya
+ * untuk subkon. Pembuatan subkon berjalan lewat
+ * CreatePurchaseOrder yang memanggil
+ * PurchaseOrderService::createSubcontractorDraft (bukan
+ * halaman create khusus); halaman edit hanya untuk Draft dan
+ * memanggil updateDraftLines berdasar type tersimpan (header
+ * terpilih + seluruh baris), menampilkan total turunan
+ * `totalAmount()`. Proyek mengecualikan Closed; supplier/
+ * subkontraktor hanya opsi aktif se-scope proyek; repeater
+ * `lines` diteruskan lewat mapFormLines. Halaman view
+ * menampilkan infolist header + baris dengan aksi issue/cancel
+ * yang sama. Form tidak pernah menulis model langsung.
  *
  * Pilihan supplier/material/RabItem/baris MRQ terfilter via
  * closure query terhadap proyek terpilih (baris MRQ hanya yang
@@ -104,6 +111,7 @@ class PurchaseOrderResource extends Resource
         $field = match ($e->getMessage()) {
             'PROJECT_CLOSED' => 'project_id',
             'SUPPLIER_NOT_USABLE' => 'supplier_id',
+            'SUBCONTRACTOR_NOT_USABLE' => 'subcontractor_id',
             'CONTRACT_OUT_OF_SCOPE' => 'contract_id',
             'EXCHANGE_RATE_NOT_FOUND' => 'currency_code',
             'PURCHASE_ORDER_NOT_DRAFT', 'PURCHASE_ORDER_NOT_CANCELLABLE' => 'status',
@@ -113,15 +121,17 @@ class PurchaseOrderResource extends Resource
         $messages = [
             'PROJECT_CLOSED' => 'PO tidak dapat dibuat/diubah untuk proyek Closed.',
             'SUPPLIER_NOT_USABLE' => 'Supplier tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
+            'SUBCONTRACTOR_NOT_USABLE' => 'Subkontraktor tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
             'CONTRACT_OUT_OF_SCOPE' => 'Kontrak harus milik proyek yang sama dan tidak terarsip.',
             'PURCHASE_ORDER_NOT_DRAFT' => 'Baris hanya dapat diubah selama PO berstatus Draft.',
             'PURCHASE_ORDER_NOT_CANCELLABLE' => 'PO tidak dapat dibatalkan pada status/tahap ini.',
-            'PURCHASE_ORDER_NO_LINES' => 'PO wajib memiliki minimal satu baris material.',
+            'PURCHASE_ORDER_NO_LINES' => 'PO wajib memiliki minimal satu baris.',
             'MATERIAL_NOT_USABLE' => 'Material tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
             'RAB_ITEM_NOT_USABLE' => 'Item RAB tidak dapat dipakai (terarsip atau berasal dari proyek lain).',
             'PURCHASE_ORDER_LINE_MATERIAL_MISMATCH' => 'Baris MRQ rujukan tidak valid atau materialnya berbeda dari baris PO.',
             'PURCHASE_ORDER_LINE_RAB_MISMATCH' => 'Item RAB baris PO berbeda dari baris MRQ rujukan.',
             'PURCHASE_ORDER_LINE_EXCEEDS_REQUEST_QUANTITY' => 'Jumlah pesanan melampaui kuantitas baris MRQ rujukan.',
+            'SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME' => 'Jumlah kuantitas subkon melampaui volume item RAB.',
             'PURCHASE_REQUEST_NOT_SUBMITTED' => 'Baris MRQ rujukan sudah tidak Submitted sehingga PO tidak dapat diterbitkan.',
             'MATERIAL_APPROVAL_REQUIRED' => 'Material kritis wajib memiliki submittal Approved sebelum PO diterbitkan.',
             'EXCHANGE_RATE_NOT_FOUND' => 'Kurs mata uang PO ke mata uang proyek tidak ditemukan untuk tanggal pesanan.',
@@ -142,8 +152,10 @@ class PurchaseOrderResource extends Resource
             'PROJECT_CLOSED' => 'Proyek sudah Closed; PO tidak dapat diterbitkan/dibatalkan.',
             'PURCHASE_ORDER_NOT_DRAFT' => 'PO hanya dapat diterbitkan dari status Draft.',
             'PURCHASE_ORDER_NOT_CANCELLABLE' => 'PO tidak dapat dibatalkan pada status/tahap ini.',
-            'PURCHASE_ORDER_NO_LINES' => 'PO wajib memiliki minimal satu baris material.',
+            'PURCHASE_ORDER_NO_LINES' => 'PO wajib memiliki minimal satu baris.',
             'SUPPLIER_NOT_USABLE' => 'Supplier tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
+            'SUBCONTRACTOR_NOT_USABLE' => 'Subkontraktor tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
+            'SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME' => 'Jumlah kuantitas subkon melampaui volume item RAB.',
             'CONTRACT_OUT_OF_SCOPE' => 'Kontrak harus milik proyek yang sama dan tidak terarsip.',
             'MATERIAL_NOT_USABLE' => 'Material tidak dapat dipakai (terarsip, nonaktif, atau di luar scope proyek).',
             'PURCHASE_REQUEST_NOT_SUBMITTED' => 'Baris MRQ rujukan sudah tidak Submitted sehingga PO tidak dapat diterbitkan.',
@@ -183,11 +195,14 @@ class PurchaseOrderResource extends Resource
 
     /**
      * Petakan state repeater form `lines` menjadi daftar baris
-     * bentuk service (dipakai halaman create dan edit).
+     * bentuk service (dipakai halaman create dan edit). Untuk
+     * PO subkon kunci material/MRQ pada state form selalu
+     * dinullkan (field itu hidden pada type subkon; service
+     * tetap menolak kunci terisi dari pemanggil langsung).
      *
      * @return list<array<string, mixed>>
      */
-    public static function mapFormLines(mixed $rawLines): array
+    public static function mapFormLines(mixed $rawLines, bool $isSubcontractor = false): array
     {
         if (! is_array($rawLines)) {
             return [];
@@ -203,9 +218,9 @@ class PurchaseOrderResource extends Resource
             }
 
             $lines[] = [
-                'material_id' => $item['material_id'] ?? null,
+                'material_id' => $isSubcontractor ? null : ($item['material_id'] ?? null),
                 'rab_item_id' => isset($item['rab_item_id']) && $item['rab_item_id'] !== '' ? $item['rab_item_id'] : null,
-                'purchase_request_line_id' => isset($item['purchase_request_line_id']) && $item['purchase_request_line_id'] !== '' ? $item['purchase_request_line_id'] : null,
+                'purchase_request_line_id' => $isSubcontractor ? null : (isset($item['purchase_request_line_id']) && $item['purchase_request_line_id'] !== '' ? $item['purchase_request_line_id'] : null),
                 'quantity' => $item['quantity'] ?? null,
                 'unit_price' => $item['unit_price'] ?? null,
             ];
@@ -242,6 +257,13 @@ class PurchaseOrderResource extends Resource
             return $query;
         };
 
+        // Pola dua-jenis: `type` root menentukan blok pihak dan
+        // syarat baris repeater (`../../type` dari item repeater).
+        $isMaterial = static fn (Get $get): bool => $get('type') !== PurchaseOrder::TYPE_SUBCONTRACTOR;
+        $isSubcontractor = static fn (Get $get): bool => $get('type') === PurchaseOrder::TYPE_SUBCONTRACTOR;
+        $lineIsMaterial = static fn (Get $get): bool => $get('../../type') !== PurchaseOrder::TYPE_SUBCONTRACTOR;
+        $lineIsSubcontractor = static fn (Get $get): bool => $get('../../type') === PurchaseOrder::TYPE_SUBCONTRACTOR;
+
         return $schema
             ->components([
                 Select::make('project_id')
@@ -253,15 +275,37 @@ class PurchaseOrderResource extends Resource
                     ->live()
                     ->disabledOn('edit')
                     ->helperText('Hanya proyek yang belum Closed di scope Anda. Company/cabang PO mengikuti proyek; proyek tidak dapat diubah lewat edit.'),
+                Select::make('type')
+                    ->label('Tipe PO')
+                    ->options([
+                        PurchaseOrder::TYPE_MATERIAL => 'Material',
+                        PurchaseOrder::TYPE_SUBCONTRACTOR => 'Subkontraktor',
+                    ])
+                    ->default(PurchaseOrder::TYPE_MATERIAL)
+                    ->required()
+                    ->live()
+                    ->disabledOn('edit')
+                    ->helperText('Material memakai supplier dan baris material; subkontraktor memakai subkontraktor dan baris item RAB pekerjaan. Tipe tidak dapat diubah lewat edit.'),
                 Select::make('supplier_id')
                     ->label('Supplier')
                     ->options(static function (Get $get): array {
                         return static::supplierOptionsForProject(static::relatedProjectId($get));
                     })
-                    ->required()
+                    ->visible($isMaterial)
+                    ->required($isMaterial)
                     ->searchable()
                     ->preload()
                     ->helperText('Hanya supplier aktif yang se-scope dengan proyek terpilih.'),
+                Select::make('subcontractor_id')
+                    ->label('Subkontraktor')
+                    ->options(static function (Get $get): array {
+                        return static::subcontractorOptionsForProject(static::relatedProjectId($get));
+                    })
+                    ->visible($isSubcontractor)
+                    ->required($isSubcontractor)
+                    ->searchable()
+                    ->preload()
+                    ->helperText('Hanya subkontraktor aktif yang se-scope dengan proyek terpilih.'),
                 Select::make('contract_id')
                     ->label('Kontrak (opsional)')
                     ->options(static function (Get $get): array {
@@ -289,31 +333,33 @@ class PurchaseOrderResource extends Resource
                     ->visibleOn('edit')
                     ->helperText('Total bcmath dari seluruh baris; tidak disimpan sebagai kolom.'),
                 Repeater::make('lines')
-                    ->label('Baris pesanan material')
+                    ->label('Baris pesanan')
                     ->schema([
                         Select::make('material_id')
                             ->label('Material')
                             ->options(static function (Get $get): array {
                                 return static::materialOptionsForProject(static::relatedProjectId($get));
                             })
-                            ->required()
+                            ->visible($lineIsMaterial)
+                            ->required($lineIsMaterial)
                             ->searchable()
                             ->preload()
                             ->helperText('Hanya material aktif yang se-scope dengan proyek terpilih.'),
                         Select::make('rab_item_id')
-                            ->label('Item RAB (opsional)')
+                            ->label('Item RAB')
                             ->options(static function (Get $get): array {
                                 return static::rabItemOptionsForProject(static::relatedProjectId($get));
                             })
-                            ->nullable()
+                            ->required($lineIsSubcontractor)
                             ->searchable()
                             ->preload()
-                            ->helperText('Hanya item RAB milik proyek terpilih.'),
+                            ->helperText('Untuk material: opsional, hanya item RAB milik proyek terpilih. Untuk subkontraktor: wajib per baris dan kuantitas kumulatif tidak boleh melampaui volume item RAB.'),
                         Select::make('purchase_request_line_id')
                             ->label('Baris MRQ rujukan (opsional)')
                             ->options(static function (Get $get): array {
                                 return static::requestLineOptionsForProject(static::relatedProjectId($get));
                             })
+                            ->visible($lineIsMaterial)
                             ->nullable()
                             ->searchable()
                             ->preload()
@@ -322,7 +368,7 @@ class PurchaseOrderResource extends Resource
                             ->label('Kuantitas pesan')
                             ->numeric()
                             ->required()
-                            ->helperText('Harus lebih besar dari nol (skala 4). Satuan mengikuti material.'),
+                            ->helperText('Harus lebih besar dari nol (skala 4). Satuan mengikuti material atau item RAB.'),
                         TextInput::make('unit_price')
                             ->label('Harga satuan')
                             ->numeric()
@@ -361,6 +407,9 @@ class PurchaseOrderResource extends Resource
                     ->placeholder('-'),
                 TextEntry::make('supplier.name')
                     ->label('Supplier')
+                    ->placeholder('-'),
+                TextEntry::make('subcontractor.name')
+                    ->label('Subkontraktor')
                     ->placeholder('-'),
                 TextEntry::make('contract.number')
                     ->label('Kontrak')
@@ -438,6 +487,10 @@ class PurchaseOrderResource extends Resource
                     ->searchable(),
                 TextColumn::make('supplier.name')
                     ->label('Supplier')
+                    ->placeholder('-')
+                    ->searchable(),
+                TextColumn::make('subcontractor.name')
+                    ->label('Subkontraktor')
                     ->placeholder('-')
                     ->searchable(),
                 TextColumn::make('contract.number')
@@ -634,6 +687,62 @@ class PurchaseOrderResource extends Resource
         return $query->get()
             ->mapWithKeys(static fn (Supplier $supplier): array => [
                 (int) $supplier->id => trim((string) $supplier->code).' — '.trim((string) $supplier->name),
+            ])
+            ->all();
+    }
+
+    /**
+     * Opsi subkontraktor aktif untuk scope proyek terpilih:
+     * se-company dengan proyek dan cabang kompatibel strict
+     * (bila proyek terikat cabang, subkontraktor wajib cabang
+     * yang sama) lewat closure query; tanpa proyek terpilih,
+     * scope lenient aktor. Subkontraktor terarsip dikecualikan
+     * (whereNull deleted_at karena tanpa global scope — model
+     * subkontraktor memakai BranchScope). Spesialisasi
+     * subkontraktor hanya data master, tidak digerbang.
+     * Service tetap memeriksa ulang semuanya.
+     *
+     * @return array<int, string>
+     */
+    private static function subcontractorOptionsForProject(?int $projectId): array
+    {
+        $query = Subcontractor::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('is_active', true)
+            ->orderBy('code')
+            ->orderBy('id');
+
+        $project = $projectId !== null
+            ? Project::query()->withoutGlobalScopes()->whereNull('deleted_at')->find($projectId)
+            : null;
+
+        if ($project !== null) {
+            $query->where('company_id', (int) $project->company_id);
+
+            if ($project->branch_id !== null) {
+                $query->where('branch_id', (int) $project->branch_id);
+            }
+        } else {
+            $actor = auth()->user();
+
+            if ($actor instanceof User && $actor->company_id !== null) {
+                $query->where('company_id', (int) $actor->company_id);
+
+                if ($actor->branch_id !== null) {
+                    $actorBranchId = (int) $actor->branch_id;
+
+                    $query->where(static function (Builder $query) use ($actorBranchId): void {
+                        $query->whereNull('branch_id')
+                            ->orWhere('branch_id', $actorBranchId);
+                    });
+                }
+            }
+        }
+
+        return $query->get()
+            ->mapWithKeys(static fn (Subcontractor $subcontractor): array => [
+                (int) $subcontractor->id => trim((string) $subcontractor->code).' — '.trim((string) $subcontractor->name),
             ])
             ->all();
     }

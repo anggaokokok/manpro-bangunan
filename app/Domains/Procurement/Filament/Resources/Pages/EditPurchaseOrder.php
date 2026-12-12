@@ -62,9 +62,11 @@ class EditPurchaseOrder extends EditRecord
 
     /**
      * Satu-satunya pengubah PO dari UI: handleRecordUpdate
-     * memanggil PurchaseOrderService::updateDraftLines. Field
-     * proyek tampil disabled pada edit dan tidak ikut diubah
-     * service.
+     * memanggil PurchaseOrderService::updateDraftLines dengan
+     * payload pihak berdasar type tersimpan record (supplier
+     * untuk material, subcontractor untuk subkon — payload
+     * form tidak dapat mengubah type). Field proyek dan type
+     * tampil disabled pada edit dan tidak ikut diubah service.
      *
      * @param  array<string, mixed>  $data
      */
@@ -82,8 +84,18 @@ class EditPurchaseOrder extends EditRecord
             $orderDate = $orderDate->format('Y-m-d');
         }
 
+        $isSubcontractor = $record instanceof PurchaseOrder
+            && $record->type === PurchaseOrder::TYPE_SUBCONTRACTOR;
+
         try {
-            return app(PurchaseOrderService::class)->updateDraftLines((int) $record->getKey(), [
+            return app(PurchaseOrderService::class)->updateDraftLines((int) $record->getKey(), $isSubcontractor ? [
+                'subcontractor_id' => $data['subcontractor_id'] ?? null,
+                'contract_id' => $data['contract_id'] ?? null,
+                'currency_code' => $data['currency_code'] ?? null,
+                'order_date' => $orderDate,
+                'notes' => $data['notes'] ?? null,
+                'lines' => PurchaseOrderResource::mapFormLines($data['lines'] ?? [], true),
+            ] : [
                 'supplier_id' => $data['supplier_id'] ?? null,
                 'contract_id' => $data['contract_id'] ?? null,
                 'currency_code' => $data['currency_code'] ?? null,

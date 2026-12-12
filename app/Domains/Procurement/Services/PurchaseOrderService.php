@@ -6,6 +6,7 @@ use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Master\Models\Material;
+use App\Domains\Master\Models\Subcontractor;
 use App\Domains\Master\Models\Supplier;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Services\AuditLogger;
@@ -31,10 +32,18 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Satu-satunya pembuat/pengubah dan penerbit PO material:
- * `createDraft` dan `updateDraftLines` (Task 3 Tahap 4) serta
- * penerbitan `issue()` (nomor P-12 + snapshot kurs) dan `cancel()`
- * (Task 4 Tahap 4).
+ * Satu-satunya pembuat/pengubah dan penerbit PO material dan
+ * subkontraktor: `createDraft` (material) dan
+ * `createSubcontractorDraft` (Task 5 Tahap 4) serta
+ * `updateDraftLines`, penerbitan `issue()` (nomor P-12 +
+ * snapshot kurs) dan `cancel()` (Task 4 Tahap 4). PO subkon
+ * lahir dengan header `type = subcontractor`, `supplier_id`
+ * null, dan baris yang menempel `RabItem` pekerjaan (bukan
+ * material master); penerbitannya memakai jalur yang sama
+ * dengan PO material kecuali gate material-kritis dilewati
+ * karena tidak ada baris material. Sertifikasi subkon dan
+ * timbul hutang adalah ranah Task 9, bukan service ini pada
+ * tahap ini.
  *
  * PO lahir sebagai Draft tanpa nomor: `number` dan
  * `exchange_rate_to_project` tetap null sepanjang Draft dan
@@ -120,6 +129,30 @@ use Illuminate\Validation\ValidationException;
  * guard dijalankan ulang di dalam transaksi sesudah header
  * terkunci. Residu konkurensi antar-PO (dua Draft konkuren
  * sama-sama lolos) diterima untuk tahap ini (ruling locking).
+ *
+ * Baris subkon (`createSubcontractorDraft` dan cabang subkon
+ * `updateDraftLines` berdasar type tersimpan): `rab_item_id`
+ * wajib per baris (kosong -> ValidationException field
+ * `lines.{i}.rab_item_id`), se-proyek dan tidak terarsip else
+ * `RAB_ITEM_NOT_USABLE`; kunci `material_id`/
+ * `purchase_request_line_id` pada payload dengan nilai terisi
+ * -> ValidationException field terkait (baris subkon tidak
+ * pernah bermaterial, tidak ada baris hibrida); `unit_id`
+ * disnapshot dari `RabItem.unit_id`; quantity/harga pola validasi
+ * baris material yang sama. Subkontraktor wajib usable (ada,
+ * tidak terarsip, aktif, se-company dan cabangnya kompatibel
+ * strict terhadap proyek) else `SUBCONTRACTOR_NOT_USABLE`;
+ * spesialisasi subkontraktor hanya data master, tidak
+ * digerbang. Guard volume RAB: jumlah qty seluruh baris pada PO
+ * bertipe `subcontractor` berstatus selain `Cancelled`
+ * (termasuk Draft; baris terarsip dikecualikan) per
+ * `rab_item_id`, ditambah seluruh payload, tidak boleh
+ * melampaui `RabItem.volume` (bccomp skala 4) else
+ * `SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME`;
+ * `updateDraftLines` mengecualikan PO-nya sendiri. `issue()`
+ * untuk type subkon melewati gate material dan re-check MRQ,
+ * memeriksa ulang usability subkontraktor dan RabItem per
+ * baris, lalu nomor/snapshot/transaksi identik.
  *
  * `updateDraftLines` hanya untuk Draft
  * (`PURCHASE_ORDER_NOT_DRAFT`): kunci header yang ada pada
@@ -216,14 +249,84 @@ class PurchaseOrderService
     }
 
     /**
-     * Ganti header terpilih PO Draft (supplier/contract/currency/
-     * order_date/notes bila kuncinya ada pada payload; proyek
-     * tidak berubah) dan ganti seluruh baris dari `lines`.
+     * Buat PO subkontraktor Draft untuk proyek, termasuk seluruh
+     * baris awal dari `lines` (list<array{rab_item_id, quantity,
+     * unit_price}>). `$data`: project_id, contract_id?,
+     * subcontractor_id, currency_code?, order_date, notes?,
+     * lines[]. Header lahir `type = subcontractor`,
+     * `supplier_id` null, `number` null, status Draft; validasi
+     * header lain dan urutan scope/Closed persis pola
+     * `createDraft`.
+     *
+     * @param  array<string, mixed>  $data
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek
+     * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NO_LINES | SUBCONTRACTOR_NOT_USABLE | CONTRACT_OUT_OF_SCOPE | RAB_ITEM_NOT_USABLE | SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME
+     * @throws ModelNotFoundException Bila proyek tidak ada/terarsip
+     * @throws ValidationException Bila field wajib tidak valid
+     */
+    public function createSubcontractorDraft(array $data, User $actor): PurchaseOrder
+    {
+        $project = $this->resolveProjectForCreate($data, $actor);
+        $this->assertProjectNotClosed($project);
+
+        $subcontractorId = $this->resolveUsableSubcontractorId($data['subcontractor_id'] ?? null, $project);
+        $contractId = $this->resolveContractId($data['contract_id'] ?? null, $project);
+        $currencyCode = $this->resolveCurrencyCode($data['currency_code'] ?? null, $project);
+        $orderDate = $this->parseStrictDate($data['order_date'] ?? null, 'order_date', true);
+        $lines = $this->resolveSubcontractorLines($data['lines'] ?? null, $project, null);
+
+        $companyId = (int) $project->company_id;
+        $branchId = $project->branch_id !== null ? (int) $project->branch_id : null;
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        $attributes = [
+            'company_id' => $companyId,
+            'branch_id' => $branchId,
+            'project_id' => (int) $project->id,
+            'contract_id' => $contractId,
+            'type' => PurchaseOrder::TYPE_SUBCONTRACTOR,
+            'supplier_id' => null,
+            'subcontractor_id' => $subcontractorId,
+            'number' => null,
+            'status' => PurchaseOrder::STATUS_DRAFT,
+            'currency_code' => $currencyCode,
+            'exchange_rate_to_project' => null,
+            'order_date' => $orderDate,
+            'issued_by' => null,
+            'issued_at' => null,
+            'notes' => $this->normalizeNullableText($data['notes'] ?? null),
+        ];
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            static function () use ($attributes, $lines): PurchaseOrder {
+                return DB::transaction(static function () use ($attributes, $lines): PurchaseOrder {
+                    $purchaseOrder = PurchaseOrder::create($attributes);
+
+                    foreach ($lines as $line) {
+                        static::createSubcontractorLine($purchaseOrder, $line);
+                    }
+
+                    return $purchaseOrder;
+                });
+            },
+        );
+    }
+
+    /**
+     * Ganti header terpilih PO Draft (supplier untuk material /
+     * subcontractor untuk subkon, contract/currency/order_date/
+     * notes bila kuncinya ada pada payload; proyek dan type
+     * tidak berubah — cabang validasi baris berdasar type
+     * tersimpan) dan ganti seluruh baris dari `lines`.
      *
      * @param  array<string, mixed>  $data
      *
      * @throws AuthorizationException Bila aktor di luar scope strict header
-     * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NOT_DRAFT | PURCHASE_ORDER_NO_LINES | SUPPLIER_NOT_USABLE | CONTRACT_OUT_OF_SCOPE | MATERIAL_NOT_USABLE | RAB_ITEM_NOT_USABLE | PURCHASE_ORDER_LINE_MATERIAL_MISMATCH | PURCHASE_ORDER_LINE_RAB_MISMATCH | PURCHASE_ORDER_LINE_EXCEEDS_REQUEST_QUANTITY
+     * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NOT_DRAFT | PURCHASE_ORDER_NO_LINES | SUPPLIER_NOT_USABLE | SUBCONTRACTOR_NOT_USABLE | CONTRACT_OUT_OF_SCOPE | MATERIAL_NOT_USABLE | RAB_ITEM_NOT_USABLE | PURCHASE_ORDER_LINE_MATERIAL_MISMATCH | PURCHASE_ORDER_LINE_RAB_MISMATCH | PURCHASE_ORDER_LINE_EXCEEDS_REQUEST_QUANTITY | SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME
      * @throws ModelNotFoundException Bila header tidak ada/terarsip
      * @throws ValidationException Bila field wajib tidak valid
      */
@@ -235,9 +338,20 @@ class PurchaseOrderService
         $this->assertProjectNotClosed($project);
         $this->assertDraft($purchaseOrder);
 
-        $supplierId = array_key_exists('supplier_id', $data)
-            ? $this->resolveUsableSupplierId($data['supplier_id'], $project)
-            : $this->resolveUsableSupplierId($purchaseOrder->supplier_id, $project);
+        // Cabang berdasar type header tersimpan: payload tidak
+        // dapat mengubah type PO.
+        $isSubcontractor = $purchaseOrder->type === PurchaseOrder::TYPE_SUBCONTRACTOR;
+
+        $supplierId = $isSubcontractor
+            ? null
+            : (array_key_exists('supplier_id', $data)
+                ? $this->resolveUsableSupplierId($data['supplier_id'], $project)
+                : $this->resolveUsableSupplierId($purchaseOrder->supplier_id, $project));
+        $subcontractorId = $isSubcontractor
+            ? (array_key_exists('subcontractor_id', $data)
+                ? $this->resolveUsableSubcontractorId($data['subcontractor_id'], $project)
+                : $this->resolveUsableSubcontractorId($purchaseOrder->subcontractor_id, $project))
+            : null;
         $contractId = array_key_exists('contract_id', $data)
             ? $this->resolveContractId($data['contract_id'], $project)
             : $this->resolveContractId($purchaseOrder->contract_id, $project);
@@ -248,7 +362,9 @@ class PurchaseOrderService
         $notesPresent = array_key_exists('notes', $data);
         $notes = $notesPresent ? $this->normalizeNullableText($data['notes']) : null;
 
-        $lines = $this->resolveLines($data['lines'] ?? null, $project, $purchaseOrderId);
+        $lines = $isSubcontractor
+            ? $this->resolveSubcontractorLines($data['lines'] ?? null, $project, $purchaseOrderId)
+            : $this->resolveLines($data['lines'] ?? null, $project, $purchaseOrderId);
 
         $actorId = (int) $actor->getAuthIdentifier();
 
@@ -256,8 +372,8 @@ class PurchaseOrderService
             (int) $purchaseOrder->company_id,
             $purchaseOrder->branch_id !== null ? (int) $purchaseOrder->branch_id : null,
             $actorId,
-            function () use ($purchaseOrderId, $actor, $supplierId, $contractId, $currencyCode, $orderDate, $notesPresent, $notes, $lines): PurchaseOrder {
-                return DB::transaction(function () use ($purchaseOrderId, $actor, $supplierId, $contractId, $currencyCode, $orderDate, $notesPresent, $notes, $lines): PurchaseOrder {
+            function () use ($purchaseOrderId, $actor, $isSubcontractor, $supplierId, $subcontractorId, $contractId, $currencyCode, $orderDate, $notesPresent, $notes, $lines): PurchaseOrder {
+                return DB::transaction(function () use ($purchaseOrderId, $actor, $isSubcontractor, $supplierId, $subcontractorId, $contractId, $currencyCode, $orderDate, $notesPresent, $notes, $lines): PurchaseOrder {
                     // Keputusan otoritatif pada instance terkunci.
                     $locked = $this->lockPurchaseOrder($purchaseOrderId);
                     $this->assertWithinStrictScope($actor, $locked);
@@ -266,9 +382,14 @@ class PurchaseOrderService
 
                     // Guard kumulatif dihitung ulang dari DB terkini
                     // (baris PO lain dapat berubah sejak validasi awal).
-                    $this->assertWithinRequestQuantities($lines, $purchaseOrderId);
+                    if ($isSubcontractor) {
+                        $this->assertWithinRabVolumes($lines, $purchaseOrderId);
+                    } else {
+                        $this->assertWithinRequestQuantities($lines, $purchaseOrderId);
+                    }
 
                     $locked->supplier_id = $supplierId;
+                    $locked->subcontractor_id = $subcontractorId;
                     $locked->contract_id = $contractId;
                     $locked->currency_code = $currencyCode;
                     $locked->order_date = $orderDate;
@@ -287,7 +408,11 @@ class PurchaseOrderService
                     }
 
                     foreach ($lines as $line) {
-                        static::createLine($locked, $line);
+                        if ($isSubcontractor) {
+                            static::createSubcontractorLine($locked, $line);
+                        } else {
+                            static::createLine($locked, $line);
+                        }
                     }
 
                     return $locked;
@@ -297,18 +422,22 @@ class PurchaseOrderService
     }
 
     /**
-     * Terbitkan PO material Draft: sejajarkan urutan Interfaces
-     * Task 4 persis — scope strict, proyek tidak Closed
-     * (`PROJECT_CLOSED`), status wajib Draft, minimal satu baris,
-     * usable ulang supplier/kontrak/material, re-check MRQ induk,
-     * gate kritis terkini, snapshot kurs, nomor P-12, lalu satu
+     * Terbitkan PO Draft (material atau subkon): sejajarkan
+     * urutan Interfaces Task 4 persis — scope strict, proyek
+     * tidak Closed (`PROJECT_CLOSED`), status wajib Draft,
+     * minimal satu baris, usable ulang pihak/kontrak/baris,
+     * re-check MRQ induk dan gate kritis terkini (khusus
+     * material), snapshot kurs, nomor P-12, lalu satu
      * transaksi terkunci menulis Issued + nomor + snapshot +
      * issued_by/at dengan tepat satu audit manual `issued`.
-     * Tanpa `PeriodLockService::ensureOpen` (`order_date` bukan
-     * posting periode).
+     * Untuk type `subcontractor` gate material dan re-check MRQ
+     * dilewati (tidak ada baris material); usability ulang
+     * memeriksa subkontraktor (`SUBCONTRACTOR_NOT_USABLE`) dan
+     * RabItem per baris. Tanpa `PeriodLockService::ensureOpen`
+     * (`order_date` bukan posting periode).
      *
      * @throws AuthorizationException Bila aktor di luar scope strict header
-     * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NOT_DRAFT | PURCHASE_ORDER_NO_LINES | SUPPLIER_NOT_USABLE | CONTRACT_OUT_OF_SCOPE | MATERIAL_NOT_USABLE | PURCHASE_REQUEST_NOT_SUBMITTED | MATERIAL_APPROVAL_REQUIRED | EXCHANGE_RATE_NOT_FOUND
+     * @throws DomainException PROJECT_CLOSED | PURCHASE_ORDER_NOT_DRAFT | PURCHASE_ORDER_NO_LINES | SUPPLIER_NOT_USABLE | SUBCONTRACTOR_NOT_USABLE | CONTRACT_OUT_OF_SCOPE | MATERIAL_NOT_USABLE | RAB_ITEM_NOT_USABLE | PURCHASE_REQUEST_NOT_SUBMITTED | MATERIAL_APPROVAL_REQUIRED | EXCHANGE_RATE_NOT_FOUND
      * @throws ModelNotFoundException Bila header tidak ada/terarsip
      */
     public function issue(int $purchaseOrderId, User $actor): PurchaseOrder
@@ -325,10 +454,16 @@ class PurchaseOrderService
             throw new DomainException('PURCHASE_ORDER_NO_LINES');
         }
 
-        $this->resolveUsableSupplierId($purchaseOrder->supplier_id, $project);
-        $this->resolveContractId($purchaseOrder->contract_id, $project);
-        $resolvedLines = $this->resolveIssuableLines($lines, $project);
-        $this->assertCriticalMaterialsApproved($resolvedLines, $project);
+        if ($purchaseOrder->type === PurchaseOrder::TYPE_SUBCONTRACTOR) {
+            $this->resolveUsableSubcontractorId($purchaseOrder->subcontractor_id, $project);
+            $this->resolveContractId($purchaseOrder->contract_id, $project);
+            $this->assertSubcontractorLinesStillUsable($lines, $project);
+        } else {
+            $this->resolveUsableSupplierId($purchaseOrder->supplier_id, $project);
+            $this->resolveContractId($purchaseOrder->contract_id, $project);
+            $resolvedLines = $this->resolveIssuableLines($lines, $project);
+            $this->assertCriticalMaterialsApproved($resolvedLines, $project);
+        }
 
         $orderDate = $this->parseStrictDate($purchaseOrder->order_date, 'order_date', true);
         $at = new DateTimeImmutable((string) $orderDate);
@@ -480,6 +615,25 @@ class PurchaseOrderService
         }
 
         return $resolved;
+    }
+
+    /**
+     * Recheck usability baris subkon saat terbit (pola recheck
+     * material pada jalur material): RabItem tiap baris wajib
+     * masih ada tanpa trashed, se-proyek, dan se-company.
+     * Baris subkon tanpa RabItem (hanya mungkin lewat data
+     * termanipulasi di luar service) ditolak fail-closed
+     * dengan kode yang sama sebelum nomor.
+     *
+     * @param  Collection<int, PurchaseOrderLine>  $lines
+     *
+     * @throws DomainException RAB_ITEM_NOT_USABLE
+     */
+    private function assertSubcontractorLinesStillUsable(Collection $lines, Project $project): void
+    {
+        foreach ($lines as $line) {
+            $this->resolveUsableRabItem($line->rab_item_id, $project);
+        }
     }
 
     /**
@@ -651,6 +805,43 @@ class PurchaseOrderService
     }
 
     /**
+     * Subkontraktor usable untuk PO subkon: wajib terisi,
+     * ditemukan tanpa trashed, aktif, se-company dengan proyek,
+     * dan cabangnya kompatibel strict terhadap `branch_id`
+     * proyek (pola `resolveUsableSupplierId`). Spesialisasi
+     * subkontraktor sengaja tidak digerbang (hanya data master).
+     *
+     * @throws DomainException SUBCONTRACTOR_NOT_USABLE
+     */
+    private function resolveUsableSubcontractorId(mixed $value, Project $project): int
+    {
+        if ($value === null || $value === '' || is_bool($value) || ! is_numeric($value) || (int) $value <= 0) {
+            throw new DomainException('SUBCONTRACTOR_NOT_USABLE');
+        }
+
+        // withoutGlobalScopes ikut melepas BranchScope dan
+        // SoftDeletingScope, jadi whereNull('deleted_at')
+        // eksplisit menolak subkontraktor terarsip.
+        $subcontractor = Subcontractor::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->find((int) $value);
+
+        if ($subcontractor === null
+            || ! $subcontractor->is_active
+            || (int) $subcontractor->company_id !== (int) $project->company_id) {
+            throw new DomainException('SUBCONTRACTOR_NOT_USABLE');
+        }
+
+        if ($project->branch_id !== null
+            && ($subcontractor->branch_id === null || (int) $subcontractor->branch_id !== (int) $project->branch_id)) {
+            throw new DomainException('SUBCONTRACTOR_NOT_USABLE');
+        }
+
+        return (int) $subcontractor->id;
+    }
+
+    /**
      * Kontrak opsional: bila terisi wajib ditemukan tanpa trashed
      * dan milik proyek yang sama (se-company terhadap proyek).
      *
@@ -784,6 +975,70 @@ class PurchaseOrderService
     }
 
     /**
+     * Validasi penuh daftar baris subkon tanpa menulis apa pun
+     * (dipakai `createSubcontractorDraft` dan cabang subkon
+     * `updateDraftLines`), termasuk guard volume RAB.
+     * Mengembalikan baris ter-resolve siap tulis; `unit_id`
+     * diambil dari RabItem ter-resolve. Kunci material/MRQ pada
+     * payload dengan nilai terisi ditolak ValidationException
+     * per field terkait sebelum pemeriksaan lain per baris,
+     * sehingga tidak ada baris hibrida; nilai null/kosong pada
+     * kunci itu diterima dan tidak pernah mengisi baris.
+     *
+     * @return list<array{rab_item: RabItem, rab_item_id: int, quantity: string, unit_price: string}>
+     *
+     * @throws DomainException PURCHASE_ORDER_NO_LINES | RAB_ITEM_NOT_USABLE | SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME
+     * @throws ValidationException Bila rab_item_id kosong, kunci material/MRQ terisi, atau quantity/harga baris tidak valid
+     */
+    private function resolveSubcontractorLines(mixed $rawLines, Project $project, ?int $excludePurchaseOrderId): array
+    {
+        if (! is_array($rawLines) || $rawLines === []) {
+            throw new DomainException('PURCHASE_ORDER_NO_LINES');
+        }
+
+        $lines = [];
+
+        foreach (array_values($rawLines) as $index => $rawLine) {
+            if (! is_array($rawLine)) {
+                throw ValidationException::withMessages([
+                    "lines.{$index}" => ['Baris PO tidak valid.'],
+                ]);
+            }
+
+            foreach (['material_id', 'purchase_request_line_id'] as $materialKey) {
+                if (array_key_exists($materialKey, $rawLine)
+                    && $rawLine[$materialKey] !== null
+                    && $rawLine[$materialKey] !== '') {
+                    throw ValidationException::withMessages([
+                        "lines.{$index}.{$materialKey}" => ["Baris subkontraktor tidak boleh berisi {$materialKey}."],
+                    ]);
+                }
+            }
+
+            $rabItemValue = $rawLine['rab_item_id'] ?? null;
+
+            if ($rabItemValue === null || $rabItemValue === '') {
+                throw ValidationException::withMessages([
+                    "lines.{$index}.rab_item_id" => ['Item RAB pekerjaan wajib diisi untuk baris subkontraktor.'],
+                ]);
+            }
+
+            $rabItem = $this->resolveUsableRabItem($rabItemValue, $project);
+
+            $lines[] = [
+                'rab_item' => $rabItem,
+                'rab_item_id' => (int) $rabItem->id,
+                'quantity' => $this->requirePositiveQuantity($rawLine['quantity'] ?? null, "lines.{$index}.quantity"),
+                'unit_price' => $this->requireNonNegativeMoney($rawLine['unit_price'] ?? null, "lines.{$index}.unit_price"),
+            ];
+        }
+
+        $this->assertWithinRabVolumes($lines, $excludePurchaseOrderId);
+
+        return $lines;
+    }
+
+    /**
      * Rujukan baris MRQ opsional: bila terisi wajib baris MRQ yang
      * ada tanpa trashed, induknya Submitted dan se-proyek, dan
      * materialnya sama dengan material baris PO (satu kode
@@ -906,6 +1161,77 @@ class PurchaseOrderService
     }
 
     /**
+     * Guard volume RAB untuk baris subkon: existing (baris pada PO
+     * bertipe subcontractor selain Cancelled dan selain PO yang
+     * dikecualikan) + seluruh payload tidak boleh melampaui
+     * `RabItem.volume` per `rab_item_id` (bccomp skala 4, pola
+     * guard anti-over-order material).
+     *
+     * @param  list<array{rab_item: RabItem, quantity: string}>  $lines
+     *
+     * @throws DomainException SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME
+     */
+    private function assertWithinRabVolumes(array $lines, ?int $excludePurchaseOrderId): void
+    {
+        $payloadByRabItem = [];
+        $limits = [];
+
+        foreach ($lines as $line) {
+            $rabItemId = (int) $line['rab_item']->id;
+            $limits[$rabItemId] = bcadd((string) $line['rab_item']->volume, '0', 4);
+            $payloadByRabItem[$rabItemId] = bcadd(
+                $payloadByRabItem[$rabItemId] ?? '0.0000',
+                $line['quantity'],
+                4,
+            );
+        }
+
+        foreach ($payloadByRabItem as $rabItemId => $payloadQuantity) {
+            if (bccomp($payloadQuantity, $limits[$rabItemId], 4) > 0) {
+                throw new DomainException('SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME');
+            }
+
+            $existingQuantity = $this->existingSubcontractorQuantity($rabItemId, $excludePurchaseOrderId);
+            $total = bcadd($existingQuantity, $payloadQuantity, 4);
+
+            if (bccomp($total, $limits[$rabItemId], 4) > 0) {
+                throw new DomainException('SUBCONTRACTOR_QUANTITY_EXCEEDS_RAB_VOLUME');
+            }
+        }
+    }
+
+    /**
+     * Jumlah kuantitas baris subkon yang sudah tersimpan untuk
+     * satu RabItem: hanya baris tidak terarsip pada PO bertipe
+     * subcontractor tidak terarsip berstatus selain Cancelled
+     * (Draft termasuk; baris PO material tidak pernah dihitung
+     * terhadap volume RAB).
+     */
+    private function existingSubcontractorQuantity(int $rabItemId, ?int $excludePurchaseOrderId): string
+    {
+        $query = PurchaseOrderLine::query()
+            ->withoutGlobalScopes()
+            ->whereNull('purchase_order_lines.deleted_at')
+            ->where('rab_item_id', $rabItemId)
+            ->whereHas('purchaseOrder', static function (Builder $query): void {
+                $query->where('type', PurchaseOrder::TYPE_SUBCONTRACTOR)
+                    ->where('status', '!=', PurchaseOrder::STATUS_CANCELLED);
+            });
+
+        if ($excludePurchaseOrderId !== null) {
+            $query->where('purchase_order_id', '!=', $excludePurchaseOrderId);
+        }
+
+        $total = '0.0000';
+
+        foreach ($query->get() as $line) {
+            $total = bcadd($total, bcadd((string) $line->quantity, '0', 4), 4);
+        }
+
+        return $total;
+    }
+
+    /**
      * Material usable untuk baris PO baru: ditemukan tanpa
      * trashed, aktif, se-company dengan proyek, dan cabangnya
      * kompatibel strict terhadap `branch_id` proyek (pola Task 1).
@@ -953,7 +1279,20 @@ class PurchaseOrderService
             return null;
         }
 
-        if (is_bool($value) || ! is_numeric($value) || (int) $value <= 0) {
+        return (int) $this->resolveUsableRabItem($value, $project)->id;
+    }
+
+    /**
+     * RabItem usable untuk baris baru / recheck terbit: wajib
+     * ditemukan tanpa trashed, se-proyek dengan proyek header,
+     * dan se-company. Status revisi induk sengaja tidak
+     * diperiksa (Global Constraints).
+     *
+     * @throws DomainException RAB_ITEM_NOT_USABLE
+     */
+    private function resolveUsableRabItem(mixed $value, Project $project): RabItem
+    {
+        if ($value === null || $value === '' || is_bool($value) || ! is_numeric($value) || (int) $value <= 0) {
             throw new DomainException('RAB_ITEM_NOT_USABLE');
         }
 
@@ -968,7 +1307,7 @@ class PurchaseOrderService
             throw new DomainException('RAB_ITEM_NOT_USABLE');
         }
 
-        return (int) $rabItem->id;
+        return $rabItem;
     }
 
     /**
@@ -1100,6 +1439,34 @@ class PurchaseOrderService
             'purchase_request_line_id' => $line['purchase_request_line'] !== null ? (int) $line['purchase_request_line']->id : null,
             // Snapshot satuan dari material saat baris dibuat.
             'unit_id' => (int) $line['material']->unit_id,
+            'quantity' => $line['quantity'],
+            'unit_price' => $line['unit_price'],
+            'received_quantity' => '0.0000',
+            'certified_quantity' => '0.0000',
+        ]);
+        $row->suppressNextAuditLog();
+        $row->save();
+    }
+
+    /**
+     * Tulis satu baris subkon milik header; audit generik baris
+     * ditekan seperti `createLine`. Baris subkon tidak pernah
+     * bermaterial/MRQ; `unit_id` adalah snapshot
+     * `RabItem.unit_id` saat baris dibuat.
+     *
+     * @param  array{rab_item: RabItem, rab_item_id: int, quantity: string, unit_price: string}  $line
+     */
+    private static function createSubcontractorLine(PurchaseOrder $purchaseOrder, array $line): void
+    {
+        $row = new PurchaseOrderLine([
+            'company_id' => (int) $purchaseOrder->company_id,
+            'branch_id' => $purchaseOrder->branch_id !== null ? (int) $purchaseOrder->branch_id : null,
+            'purchase_order_id' => (int) $purchaseOrder->id,
+            'material_id' => null,
+            'rab_item_id' => $line['rab_item_id'],
+            'purchase_request_line_id' => null,
+            // Snapshot satuan dari RabItem saat baris dibuat.
+            'unit_id' => (int) $line['rab_item']->unit_id,
             'quantity' => $line['quantity'],
             'unit_price' => $line['unit_price'],
             'received_quantity' => '0.0000',
