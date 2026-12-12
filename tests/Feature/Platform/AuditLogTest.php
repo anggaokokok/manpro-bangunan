@@ -229,6 +229,37 @@ class AuditLogTest extends TestCase
         $this->actingAs($other)->get('/admin/audit-logs')->assertForbidden();
     }
 
+    public function test_manual_log_strips_hidden_and_credential_keys(): void
+    {
+        $logger = app(AuditLogger::class);
+
+        $withHiddenSubject = $logger->log(
+            'updated',
+            AuditableSecretStub::class,
+            424242,
+            ['name' => 'Lama', 'secret' => 'kredensial-lama', 'password' => 'p1', 'remember_token' => 't1'],
+            ['name' => 'Baru', 'secret' => 'kredensial-baru', 'password' => 'p2', 'remember_token' => 't2'],
+            null,
+            null,
+        );
+
+        $this->assertSame(['name' => 'Lama'], $withHiddenSubject->before);
+        $this->assertSame(['name' => 'Baru'], $withHiddenSubject->after);
+
+        $withPlainSubject = $logger->log(
+            'updated',
+            Company::class,
+            424243,
+            ['name' => 'Lama', 'password' => 'p1', 'remember_token' => 't1'],
+            ['name' => 'Baru', 'password' => 'p2', 'remember_token' => 't2'],
+            null,
+            null,
+        );
+
+        $this->assertSame(['name' => 'Lama'], $withPlainSubject->before);
+        $this->assertSame(['name' => 'Baru'], $withPlainSubject->after);
+    }
+
     public function test_audit_payload_excludes_hidden_attributes(): void
     {
         $actor = User::factory()->create();
