@@ -3,6 +3,7 @@
 namespace App\Domains\Contract\Filament\Resources\Pages;
 
 use App\Domains\Contract\Filament\Resources\ContractResource;
+use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Services\ContractService;
 use App\Domains\Master\Models\User;
 use DomainException;
@@ -21,7 +22,15 @@ class EditContract extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->visible(function (): bool {
+                    $record = $this->getRecord();
+                    $user = auth()->user();
+
+                    return $record instanceof Contract
+                        && $user instanceof User
+                        && $user->can('delete', $record);
+                }),
         ];
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Domains\Documents\Policies;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Master\Models\User;
 
@@ -40,7 +41,12 @@ class DocumentAttachmentPolicy
 
     public function update(User $user, DocumentAttachment $attachment): bool
     {
-        return $user->can('documents.attachments.manage') && $this->withinScope($user, $attachment);
+        // Lampiran milik proyek Closed tidak dapat diubah dari UI
+        // generik; lampiran tanpa proyek (project_id null) bukan
+        // objek proyek sehingga gerbang ini tidak berlaku.
+        return $user->can('documents.attachments.manage')
+            && $this->withinScope($user, $attachment)
+            && $attachment->project?->status !== Project::STATUS_CLOSED;
     }
 
     public function approve(User $user, DocumentAttachment $attachment): bool

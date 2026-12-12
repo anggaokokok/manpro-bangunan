@@ -248,12 +248,25 @@ class ProjectPeriodResource extends Resource
                         }
                     }),
                 // Periode Closed immutable lewat UI (selaras policy
-                // update/delete yang hanya mengizinkan status Open):
-                // aksi tidak ditampilkan sama sekali untuk baris Closed.
+                // update/delete yang hanya mengizinkan status Open pada
+                // proyek yang belum Closed): aksi tidak ditampilkan
+                // sama sekali untuk baris Closed/periode proyek Closed.
                 EditAction::make()
-                    ->visible(static fn (ProjectPeriod $record): bool => $record->status === ProjectPeriod::STATUS_OPEN),
+                    ->visible(static function (ProjectPeriod $record): bool {
+                        $user = auth()->user();
+
+                        return $record->status === ProjectPeriod::STATUS_OPEN
+                            && $user instanceof User
+                            && $user->can('update', $record);
+                    }),
                 DeleteAction::make()
-                    ->visible(static fn (ProjectPeriod $record): bool => $record->status === ProjectPeriod::STATUS_OPEN),
+                    ->visible(static function (ProjectPeriod $record): bool {
+                        $user = auth()->user();
+
+                        return $record->status === ProjectPeriod::STATUS_OPEN
+                            && $user instanceof User
+                            && $user->can('delete', $record);
+                    }),
             ])
             ->bulkActions([
                 //

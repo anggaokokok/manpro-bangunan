@@ -3,6 +3,7 @@
 namespace App\Domains\Contract\Policies;
 
 use App\Domains\Contract\Models\ContractGuarantee;
+use App\Domains\Contract\Models\Project;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 
@@ -42,7 +43,8 @@ class ContractGuaranteePolicy
 
         return $contract !== null
             && $user->can('contract.contracts.update')
-            && $this->withinScope($user, $contract);
+            && $this->withinScope($user, $contract)
+            && $contract->project?->status !== Project::STATUS_CLOSED;
     }
 
     public function delete(User $user, ContractGuarantee $guarantee): bool
@@ -51,6 +53,7 @@ class ContractGuaranteePolicy
 
         return $contract !== null
             && $user->can('contract.contracts.delete')
-            && $this->withinScope($user, $contract);
+            && $this->withinScope($user, $contract)
+            && $contract->project?->status !== Project::STATUS_CLOSED;
     }
 }

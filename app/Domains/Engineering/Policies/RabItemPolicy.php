@@ -2,6 +2,7 @@
 
 namespace App\Domains\Engineering\Policies;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Master\Models\User;
@@ -45,6 +46,7 @@ class RabItemPolicy
         return $revision !== null
             && $user->can('engineering.rab-items.update')
             && $this->withinScope($user, $revision)
+            && $item->project?->status !== Project::STATUS_CLOSED
             && $revision->status === RabRevision::STATUS_DRAFT;
     }
 
@@ -55,6 +57,7 @@ class RabItemPolicy
         return $revision !== null
             && $user->can('engineering.rab-items.delete')
             && $this->withinScope($user, $revision)
+            && $item->project?->status !== Project::STATUS_CLOSED
             && $revision->status === RabRevision::STATUS_DRAFT;
     }
 }

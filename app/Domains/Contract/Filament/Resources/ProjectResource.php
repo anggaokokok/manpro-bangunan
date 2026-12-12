@@ -335,8 +335,18 @@ class ProjectResource extends Resource
                             'Proyek berhasil ditutup.',
                         );
                     }),
-                EditAction::make(),
-                DeleteAction::make(),
+                EditAction::make()
+                    ->visible(static function (Project $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('update', $record);
+                    }),
+                DeleteAction::make()
+                    ->visible(static function (Project $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('delete', $record);
+                    }),
             ])
             ->bulkActions([
                 //

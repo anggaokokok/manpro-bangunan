@@ -2,6 +2,7 @@
 
 namespace App\Domains\Engineering\Policies;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\ScheduleTaskRabAllocation;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
@@ -34,11 +35,15 @@ class ScheduleTaskRabAllocationPolicy
 
     public function update(User $user, ScheduleTaskRabAllocation $allocation): bool
     {
-        return $user->can('engineering.schedule-allocations.update') && $this->withinScope($user, $allocation);
+        return $user->can('engineering.schedule-allocations.update')
+            && $this->withinScope($user, $allocation)
+            && $allocation->project?->status !== Project::STATUS_CLOSED;
     }
 
     public function delete(User $user, ScheduleTaskRabAllocation $allocation): bool
     {
-        return $user->can('engineering.schedule-allocations.delete') && $this->withinScope($user, $allocation);
+        return $user->can('engineering.schedule-allocations.delete')
+            && $this->withinScope($user, $allocation)
+            && $allocation->project?->status !== Project::STATUS_CLOSED;
     }
 }

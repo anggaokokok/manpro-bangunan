@@ -181,7 +181,12 @@ class ScheduleTaskRabAllocationResource extends Resource
                 //
             ])
             ->actions([
-                EditAction::make(),
+                EditAction::make()
+                    ->visible(static function (ScheduleTaskRabAllocation $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('update', $record);
+                    }),
                 Action::make('remove')
                     ->label('Hapus alokasi')
                     ->color('danger')

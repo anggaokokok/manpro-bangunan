@@ -2,6 +2,7 @@
 
 namespace App\Domains\Engineering\Policies;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\ScheduleTaskDependency;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
@@ -34,11 +35,15 @@ class ScheduleTaskDependencyPolicy
 
     public function update(User $user, ScheduleTaskDependency $dependency): bool
     {
-        return $user->can('engineering.schedule-dependencies.update') && $this->withinScope($user, $dependency);
+        return $user->can('engineering.schedule-dependencies.update')
+            && $this->withinScope($user, $dependency)
+            && $dependency->project?->status !== Project::STATUS_CLOSED;
     }
 
     public function delete(User $user, ScheduleTaskDependency $dependency): bool
     {
-        return $user->can('engineering.schedule-dependencies.delete') && $this->withinScope($user, $dependency);
+        return $user->can('engineering.schedule-dependencies.delete')
+            && $this->withinScope($user, $dependency)
+            && $dependency->project?->status !== Project::STATUS_CLOSED;
     }
 }

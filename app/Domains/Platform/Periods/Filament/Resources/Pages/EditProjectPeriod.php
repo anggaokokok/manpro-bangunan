@@ -21,13 +21,17 @@ class EditProjectPeriod extends EditRecord
         return [
             // Halaman edit hanya terjangkau untuk Open (policy update);
             // header delete disembunyikan untuk Closed agar tidak ada
-            // jalur hapus periode tertutup dari halaman ini.
+            // jalur hapus periode tertutup dari halaman ini, termasuk
+            // periode Open milik proyek Closed (policy delete).
             DeleteAction::make()
                 ->visible(function (): bool {
                     $record = $this->getRecord();
+                    $user = auth()->user();
 
                     return $record instanceof ProjectPeriod
-                        && $record->status === ProjectPeriod::STATUS_OPEN;
+                        && $user instanceof User
+                        && $record->status === ProjectPeriod::STATUS_OPEN
+                        && $user->can('delete', $record);
                 }),
         ];
     }

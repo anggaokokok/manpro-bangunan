@@ -204,8 +204,18 @@ class ScheduleTaskResource extends Resource
                 //
             ])
             ->actions([
-                EditAction::make(),
-                DeleteAction::make(),
+                EditAction::make()
+                    ->visible(static function (ScheduleTask $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('update', $record);
+                    }),
+                DeleteAction::make()
+                    ->visible(static function (ScheduleTask $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('delete', $record);
+                    }),
             ])
             ->bulkActions([
                 //

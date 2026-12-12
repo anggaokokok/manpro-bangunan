@@ -374,8 +374,18 @@ class ContractResource extends Resource
                             'Kontrak berhasil dihentikan.',
                         );
                     }),
-                EditAction::make(),
-                DeleteAction::make(),
+                EditAction::make()
+                    ->visible(static function (Contract $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('update', $record);
+                    }),
+                DeleteAction::make()
+                    ->visible(static function (Contract $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('delete', $record);
+                    }),
             ])
             ->bulkActions([
                 //

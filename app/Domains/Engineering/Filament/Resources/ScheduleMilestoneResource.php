@@ -2,6 +2,7 @@
 
 namespace App\Domains\Engineering\Filament\Resources;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Filament\Resources\Pages\CreateScheduleMilestone;
 use App\Domains\Engineering\Filament\Resources\Pages\ListScheduleMilestones;
 use App\Domains\Engineering\Models\ScheduleMilestone;
@@ -101,11 +102,19 @@ class ScheduleMilestoneResource extends Resource
             return $query;
         };
 
+        // Pengecualian proyek Closed hanya untuk lookup select proyek
+        // (bukan lookup task yang memakai $scopeLookup bersama):
+        // proyek Closed read-only dan service pembuatan milestone
+        // menolaknya, jadi jangan tawarkan sebagai opsi.
+        $projectLookup = static function (Builder $query) use ($scopeLookup): Builder {
+            return $scopeLookup($query)->where('status', '!=', Project::STATUS_CLOSED);
+        };
+
         return $schema
             ->components([
                 Select::make('project_id')
                     ->label('Proyek')
-                    ->relationship('project', 'name', $scopeLookup)
+                    ->relationship('project', 'name', $projectLookup)
                     ->required()
                     ->searchable()
                     ->preload(),
@@ -176,7 +185,12 @@ class ScheduleMilestoneResource extends Resource
                 //
             ])
             ->actions([
-                DeleteAction::make(),
+                DeleteAction::make()
+                    ->visible(static function (ScheduleMilestone $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('delete', $record);
+                    }),
             ])
             ->bulkActions([
                 //

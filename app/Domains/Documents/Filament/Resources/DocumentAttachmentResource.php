@@ -361,7 +361,12 @@ class DocumentAttachmentResource extends Resource
                             'Lampiran berhasil diajukan untuk persetujuan.',
                         );
                     }),
-                EditAction::make(),
+                EditAction::make()
+                    ->visible(static function (DocumentAttachment $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('update', $record);
+                    }),
             ])
             ->bulkActions([
                 //

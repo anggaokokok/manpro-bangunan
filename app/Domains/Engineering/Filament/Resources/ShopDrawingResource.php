@@ -241,7 +241,12 @@ class ShopDrawingResource extends Resource
                 // ini: pembuatan sudah mengajukan approval lewat
                 // ShopDrawingService, dan keputusan hanya lewat
                 // ApprovalService dari inbox ApprovalRequestResource.
-                EditAction::make(),
+                EditAction::make()
+                    ->visible(static function (DocumentAttachment $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('update', $record);
+                    }),
             ])
             ->bulkActions([
                 //

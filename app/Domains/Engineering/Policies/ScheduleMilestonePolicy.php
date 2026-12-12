@@ -2,6 +2,7 @@
 
 namespace App\Domains\Engineering\Policies;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\ScheduleMilestone;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
@@ -34,11 +35,15 @@ class ScheduleMilestonePolicy
 
     public function update(User $user, ScheduleMilestone $milestone): bool
     {
-        return $user->can('engineering.schedule-milestones.update') && $this->withinScope($user, $milestone);
+        return $user->can('engineering.schedule-milestones.update')
+            && $this->withinScope($user, $milestone)
+            && $milestone->project?->status !== Project::STATUS_CLOSED;
     }
 
     public function delete(User $user, ScheduleMilestone $milestone): bool
     {
-        return $user->can('engineering.schedule-milestones.delete') && $this->withinScope($user, $milestone);
+        return $user->can('engineering.schedule-milestones.delete')
+            && $this->withinScope($user, $milestone)
+            && $milestone->project?->status !== Project::STATUS_CLOSED;
     }
 }

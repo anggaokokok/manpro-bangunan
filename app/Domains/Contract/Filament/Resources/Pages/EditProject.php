@@ -3,6 +3,7 @@
 namespace App\Domains\Contract\Filament\Resources\Pages;
 
 use App\Domains\Contract\Filament\Resources\ProjectResource;
+use App\Domains\Contract\Models\Project;
 use App\Domains\Contract\Services\ProjectService;
 use App\Domains\Master\Models\User;
 use Filament\Actions\Action;
@@ -20,7 +21,15 @@ class EditProject extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->visible(function (): bool {
+                    $record = $this->getRecord();
+                    $user = auth()->user();
+
+                    return $record instanceof Project
+                        && $user instanceof User
+                        && $user->can('delete', $record);
+                }),
         ];
     }
 

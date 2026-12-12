@@ -10,7 +10,8 @@ use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
  * Policy Project: baca digerbang contract.projects.view dengan scope
  * lenient (withinReadScope — baris branch-null terlihat se-company),
  * mutasi digerbang permission-nya masing-masing dengan scope strict
- * (withinScope). Proyek Closed tidak dapat diubah lewat update.
+ * (withinScope). Proyek Closed tidak dapat diubah/dihapus lewat
+ * update/delete (surface generik; service tetap backstop).
  */
 class ProjectPolicy
 {
@@ -40,7 +41,9 @@ class ProjectPolicy
 
     public function delete(User $user, Project $project): bool
     {
-        return $user->can('contract.projects.delete') && $this->withinScope($user, $project);
+        return $user->can('contract.projects.delete')
+            && $this->withinScope($user, $project)
+            && $project->status !== Project::STATUS_CLOSED;
     }
 
     public function close(User $user, Project $project): bool

@@ -2,6 +2,7 @@
 
 namespace App\Domains\Engineering\Policies;
 
+use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
@@ -36,11 +37,14 @@ class RabRevisionPolicy
     {
         return $user->can('engineering.rab-revisions.update')
             && $this->withinScope($user, $revision)
+            && $revision->project?->status !== Project::STATUS_CLOSED
             && $revision->status === RabRevision::STATUS_DRAFT;
     }
 
     public function delete(User $user, RabRevision $revision): bool
     {
-        return $user->can('engineering.rab-revisions.delete') && $this->withinScope($user, $revision);
+        return $user->can('engineering.rab-revisions.delete')
+            && $this->withinScope($user, $revision)
+            && $revision->project?->status !== Project::STATUS_CLOSED;
     }
 }
