@@ -21,6 +21,7 @@ use App\Domains\Engineering\Filament\Resources\ScheduleTaskRabAllocationResource
 use App\Domains\Engineering\Filament\Resources\ScheduleTaskResource;
 use App\Domains\Engineering\Filament\Resources\ShopDrawingResource;
 use App\Domains\Engineering\Filament\Resources\TechnicalSpecificationResource;
+use App\Domains\Field\Filament\Resources\DailyReportResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
@@ -125,6 +126,7 @@ class AdminPanelProvider extends PanelProvider
                 GoodsReceiptResource::class,
                 StockOpnameResource::class,
                 PayableResource::class,
+                DailyReportResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

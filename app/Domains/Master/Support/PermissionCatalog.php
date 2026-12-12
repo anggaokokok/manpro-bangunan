@@ -187,6 +187,17 @@ class PermissionCatalog
             // `delete` sengaja TIDAK di-seed (pelunasan adalah
             // domain keuangan Tahap 7).
             'procurement.payables.view',
+            // Field (Task 1 Tahap 5): hanya permission yang permukaannya
+            // ada di resource laporan harian — view (list/view),
+            // create (halaman create lewat service), update (edit
+            // Draft + aksi submit). `delete` sengaja TIDAK di-seed:
+            // tidak ada permukaan hapus laporan (koreksi tanggal
+            // lewat updateDraft selagi Draft). Aksi submit
+            // digerbang permission update + scope strict
+            // service/policy, bukan permission baru.
+            'field.daily-reports.view',
+            'field.daily-reports.create',
+            'field.daily-reports.update',
         ];
     }
 }
