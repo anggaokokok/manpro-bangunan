@@ -9,6 +9,7 @@ use App\Domains\Master\Filament\Resources\UserResource;
 use App\Domains\Platform\Audit\Filament\Resources\AuditLogResource;
 use App\Domains\Platform\Http\Middleware\SetCompanyContext;
 use App\Domains\Platform\Numbering\Filament\Resources\DocumentNumberTemplateResource;
+use App\Domains\Platform\Periods\Filament\Resources\ProjectPeriodResource;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -45,6 +46,7 @@ class AdminPanelProvider extends PanelProvider
                 RoleResource::class,
                 AuditLogResource::class,
                 DocumentNumberTemplateResource::class,
+                ProjectPeriodResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
