@@ -35,6 +35,8 @@ class DocumentAttachmentHardeningTest extends TestCase
             'documents/'.$otherCompany->id.'/2026/01/123e4567-e89b-12d3-a456-426614174000.pdf',
             'documents/'.$company->id.'/2026/01/bukan-uuid.pdf',
             '/documents/'.$company->id.'/2026/01/123e4567-e89b-12d3-a456-426614174000.pdf',
+            // Path kanonis ber-newline akhir ditolak: anchor harus akhir string mutlak (\z), bukan $ yang mentoleransi "\n" akhir.
+            'documents/'.$company->id.'/2026/01/123e4567-e89b-12d3-a456-426614174000.pdf'."\n",
         ] as $badPath) {
             try {
                 $service->attach(Company::class, $company->id, 'other', $badPath, $uploader->id, 'PT Contoh');

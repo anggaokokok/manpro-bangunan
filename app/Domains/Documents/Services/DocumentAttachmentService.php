@@ -114,7 +114,7 @@ class DocumentAttachmentService
             throw new MissingCompanyContextException;
         }
 
-        if (preg_match('#^documents/'.$companyId.'/\d{4}/\d{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9_-]+)?$#', $filePath) !== 1) {
+        if (preg_match('#^documents/'.$companyId.'/\d{4}/\d{2}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9_-]+)?\z#', $filePath) !== 1) {
             throw new DomainException('ATTACHMENT_FILE_PATH_INVALID');
         }
 
