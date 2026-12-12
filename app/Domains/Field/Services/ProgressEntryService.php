@@ -505,7 +505,12 @@ class ProgressEntryService
                 throw $invalid();
             }
 
-            $candidate = rtrim(rtrim(number_format($value, 4, '.', ''), '0'), '.');
+            // Format ke 10 digit desimal lalu trim nol ekor
+            // SEBELUM regex ≤4 digit yang sama: float dengan
+            // lebih dari 4 digit desimal (1.23456, 0.00005)
+            // ditolak regex, tidak dibulatkan diam-diam ke
+            // skala 4 oleh number_format.
+            $candidate = rtrim(rtrim(number_format($value, 10, '.', ''), '0'), '.');
 
             if ($candidate === '' || $candidate === '-') {
                 $candidate = '0';

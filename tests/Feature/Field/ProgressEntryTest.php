@@ -312,6 +312,25 @@ class ProgressEntryTest extends TestCase
             }
         }
 
+        // Float dengan >4 digit desimal juga ditolak pada field
+        // yang sama: jalur float memformat 10 digit sebelum
+        // regex yang sama, sehingga 1.23456 tidak dibulatkan
+        // diam-diam menjadi '1.2346' dan 0.00005 tidak menjadi
+        // '0.0001' (fix round 1 review Task 2).
+        foreach ([1.23456, 0.00005] as $invalidFloat) {
+            try {
+                $service->create([
+                    'daily_report_id' => $report->id,
+                    'rab_item_id' => $item->id,
+                    'progress_date' => '2026-03-05',
+                    'period_volume' => $invalidFloat,
+                ], $actor);
+                $this->fail("period_volume float {$invalidFloat} harus ValidationException field period_volume.");
+            } catch (ValidationException $e) {
+                $this->assertArrayHasKey('period_volume', $e->errors());
+            }
+        }
+
         $this->assertSame(0, ProgressEntry::query()->count());
 
         // Nilai valid tanpa skala penuh dinormalisasi ke skala 4.
@@ -322,6 +341,18 @@ class ProgressEntryTest extends TestCase
             'period_volume' => '5',
         ], $actor);
         $this->assertSame('5.0000', $entry->period_volume);
+
+        // Float valid tetap ternormalisasi ke skala 4 persis
+        // seperti sebelumnya (1.5, 2.0, 0.1).
+        foreach ([[1.5, '1.5000'], [2.0, '2.0000'], [0.1, '0.1000']] as [$validFloat, $expected]) {
+            $floatEntry = $service->create([
+                'daily_report_id' => $report->id,
+                'rab_item_id' => $item->id,
+                'progress_date' => '2026-03-05',
+                'period_volume' => $validFloat,
+            ], $actor);
+            $this->assertSame($expected, $floatEntry->period_volume);
+        }
     }
 
     public function test_progress_date_must_be_strict_ymd(): void
