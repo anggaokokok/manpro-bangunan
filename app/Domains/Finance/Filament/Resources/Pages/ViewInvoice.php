@@ -45,6 +45,8 @@ class ViewInvoice extends ViewRecord
                         ->label('File BA termin bertanda tangan')
                         ->disk('s3')
                         ->storeFileNamesIn('file_names')
+                        ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                        ->maxSize(20480)
                         ->required(),
                     TextInput::make('issuer')
                         ->label('Penerbit / penanda tangan')
@@ -62,6 +64,8 @@ class ViewInvoice extends ViewRecord
                         ->label('File berkas invoice')
                         ->disk('s3')
                         ->storeFileNamesIn('file_names')
+                        ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                        ->maxSize(20480)
                         ->required(),
                     TextInput::make('issuer')
                         ->label('Penerbit berkas')
@@ -407,6 +411,7 @@ class ViewInvoice extends ViewRecord
 
         if (is_string($rawFile) && $rawFile !== '') {
             $disk = Storage::disk('s3');
+            $this->assertLivewireTempPath($rawFile, 'file');
             $stream = $disk->readStream($rawFile);
 
             if ($stream === false) {
@@ -478,5 +483,31 @@ class ViewInvoice extends ViewRecord
         }
 
         return $fallback;
+    }
+
+    /**
+     * Guard prefix temp Livewire (Task 10): path dari state
+     * FileUpload hanya boleh menunjuk objek temp (di bawah
+     * prefix temp Livewire atau nama polos temp Filament di
+     * root disk); path bersarang di luar prefix ditolak tanpa
+     * dibaca lewat readStream maupun dihapus lewat delete.
+     *
+     * @throws ValidationException
+     */
+    private function assertLivewireTempPath(string $path, string $field): void
+    {
+        $prefix = rtrim((string) (config('livewire.temporary_file_upload.directory', 'livewire-tmp') ?: 'livewire-tmp'), '/').'/';
+        // Bentuk sah path temp: di bawah prefix temp Livewire,
+        // atau nama file polos hasil simpanan FileUpload Filament
+        // di root disk (tanpa direktori — dibuktikan suite
+        // existing). Path bersarang lain (mis. kunci kanonis
+        // documents/...) selalu ditolak.
+        $isBareTempName = $path !== '' && ! str_contains($path, '/') && ! str_contains($path, '\\');
+
+        if (! str_starts_with($path, $prefix) && ! $isBareTempName) {
+            throw ValidationException::withMessages([
+                $field => ['File upload harus berupa file temp yang valid.'],
+            ]);
+        }
     }
 }

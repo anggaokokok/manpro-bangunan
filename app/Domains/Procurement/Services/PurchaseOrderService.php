@@ -133,8 +133,19 @@ use Illuminate\Validation\ValidationException;
  * `updateDraftLines` mengecualikan baris PO-nya sendiri dari
  * hitungan lama lalu memvalidasi payload baru secara utuh;
  * guard dijalankan ulang di dalam transaksi sesudah header
- * terkunci. Residu konkurensi antar-PO (dua Draft konkuren
- * sama-sama lolos) diterima untuk tahap ini (ruling locking).
+ * terkunci dan baris MRQ terkait dikunci terurut id (Task 10).
+ * `createDraft`/`createSubcontractorDraft` mengunci baris proyek
+ * PERTAMA di dalam transaksi penulis lalu me-resolusi ulang
+ * baris dari angka terkunci (guard kumulatif sesudah
+ * serialisasi per proyek; fail-fast sebelum transaksi tetap
+ * dipertahankan); `issue()` menjalankan ulang gate kritis/MRQ/
+ * usable pada instance terkunci sesudah lock header PO —
+ * kegagalan recheck me-rollback dan nomor P-12 yang sudah
+ * teralokasi hangus sebagai gap registry yang sah. Residu yang
+ * diterima sadar: balapan cancel MRQ (mengunci header MRQ,
+ * bukan proyek) vs createDraft PO tidak tertutup oleh kunci
+ * proyek, tetapi issue() yang diperkeras menutup akibat
+ * operasionalnya.
  *
  * Baris subkon (`createSubcontractorDraft` dan cabang subkon
  * `updateDraftLines` berdasar type tersimpan): `rab_item_id`
@@ -240,11 +251,24 @@ class PurchaseOrderService
             $companyId,
             $branchId,
             $actorId,
-            static function () use ($attributes, $lines): PurchaseOrder {
-                return DB::transaction(static function () use ($attributes, $lines): PurchaseOrder {
+            function () use ($attributes, $data, $project): PurchaseOrder {
+                return DB::transaction(function () use ($attributes, $data, $project): PurchaseOrder {
+                    // Hardening Task 10: baris proyek dikunci
+                    // PERTAMA (pola lockProject), Closed dicek pada
+                    // instance terkunci, baris MRQ terkait dikunci
+                    // terurut id, lalu baris di-resolusi ulang dari
+                    // angka terkunci sesudah serialisasi per proyek
+                    // sebelum header+baris ditulis.
+                    $lockedProject = $this->lockProject((int) $project->id);
+                    $this->assertProjectNotClosed($lockedProject);
+                    $this->lockPurchaseRequestLinesForLineIds(
+                        $this->purchaseRequestLineIdsFromRawLines($data['lines'] ?? null),
+                    );
+                    $lockedLines = $this->resolveLines($data['lines'] ?? null, $lockedProject, null);
+
                     $purchaseOrder = PurchaseOrder::create($attributes);
 
-                    foreach ($lines as $line) {
+                    foreach ($lockedLines as $line) {
                         static::createLine($purchaseOrder, $line);
                     }
 
@@ -308,11 +332,23 @@ class PurchaseOrderService
             $companyId,
             $branchId,
             $actorId,
-            static function () use ($attributes, $lines): PurchaseOrder {
-                return DB::transaction(static function () use ($attributes, $lines): PurchaseOrder {
+            function () use ($attributes, $data, $project): PurchaseOrder {
+                return DB::transaction(function () use ($attributes, $data, $project): PurchaseOrder {
+                    // Hardening Task 10: pola createDraft — proyek
+                    // terkunci paling pertama, Closed pada instance
+                    // terkunci, RabItem terkait dikunci terurut id,
+                    // lalu resolusi ulang guard volume RAB dari
+                    // angka terkunci sebelum tulis.
+                    $lockedProject = $this->lockProject((int) $project->id);
+                    $this->assertProjectNotClosed($lockedProject);
+                    $this->lockRabItemsForLineIds(
+                        $this->rabItemIdsFromRawLines($data['lines'] ?? null),
+                    );
+                    $lockedLines = $this->resolveSubcontractorLines($data['lines'] ?? null, $lockedProject, null);
+
                     $purchaseOrder = PurchaseOrder::create($attributes);
 
-                    foreach ($lines as $line) {
+                    foreach ($lockedLines as $line) {
                         static::createSubcontractorLine($purchaseOrder, $line);
                     }
 
@@ -385,6 +421,17 @@ class PurchaseOrderService
                     $this->assertWithinStrictScope($actor, $locked);
                     $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
                     $this->assertDraft($locked);
+
+                    // Baris MRQ/RabItem yang menyentuh guard
+                    // kumulatif dikunci terurut id sesudah header
+                    // PO (urutan header->baris existing tidak
+                    // dibalik; Task 10), lalu guard dihitung ulang
+                    // dari angka terkunci.
+                    if ($isSubcontractor) {
+                        $this->lockRabItemsForLineIds($this->rabItemIdsFromResolvedLines($lines));
+                    } else {
+                        $this->lockPurchaseRequestLinesForLineIds($this->purchaseRequestLineIdsFromResolvedLines($lines));
+                    }
 
                     // Guard kumulatif dihitung ulang dari DB terkini
                     // (baris PO lain dapat berubah sejak validasi awal).
@@ -518,8 +565,29 @@ class PurchaseOrderService
                     // menulis nomor/status ganda untuk PO yang sama.
                     $locked = $this->lockPurchaseOrder($purchaseOrderId);
                     $this->assertWithinStrictScope($actor, $locked);
-                    $this->assertProjectNotClosed($this->findProject((int) $locked->project_id));
+                    $lockedProject = $this->findProject((int) $locked->project_id);
+                    $this->assertProjectNotClosed($lockedProject);
                     $this->assertDraft($locked);
+
+                    // Recheck gate pada instance terkunci (Task 10):
+                    // fail-fast sebelum alokasi nomor tidak cukup
+                    // karena MRQ/flag kritis/usable dapat berubah
+                    // di antara fail-fast dan kunci header.
+                    // Kegagalan di sini me-rollback transaksi;
+                    // nomor P-12 yang sudah teralokasi hangus
+                    // sebagai gap registry yang sah.
+                    $lockedLines = $locked->lines()->get();
+
+                    if ($locked->type === PurchaseOrder::TYPE_SUBCONTRACTOR) {
+                        $this->resolveUsableSubcontractorId($locked->subcontractor_id, $lockedProject);
+                        $this->resolveContractId($locked->contract_id, $lockedProject);
+                        $this->assertSubcontractorLinesStillUsable($lockedLines, $lockedProject);
+                    } else {
+                        $this->resolveUsableSupplierId($locked->supplier_id, $lockedProject);
+                        $this->resolveContractId($locked->contract_id, $lockedProject);
+                        $resolvedLockedLines = $this->resolveIssuableLines($lockedLines, $lockedProject);
+                        $this->assertCriticalMaterialsApproved($resolvedLockedLines, $lockedProject);
+                    }
 
                     $beforeStatus = (string) $locked->status;
 
@@ -1546,6 +1614,185 @@ class PurchaseOrderService
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
             ->findOrFail($purchaseOrderId);
+    }
+
+    /**
+     * Ambil proyek terkunci untuk penulis Draft (pola
+     * `FinancialTransactionService::lockProject`/
+     * `StockOpnameService::lockProject`): baris proyek dikunci
+     * `lockForUpdate` agar pemeriksaan ulang Closed dan guard
+     * kumulatif otoritatif pada angka terkunci sesudah dua
+     * createDraft konkuren terserialisasi per proyek. Wajib
+     * dipanggil di dalam DB::transaction.
+     */
+    private function lockProject(int $projectId): Project
+    {
+        /** @var Project */
+        return Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->lockForUpdate()
+            ->findOrFail($projectId);
+    }
+
+    /**
+     * Kunci baris MRQ terkait guard kumulatif terurut id
+     * (lockForUpdate kelompok, pola existing) di dalam transaksi
+     * yang sama. Id tak dikenal tidak menghasilkan kunci —
+     * resolusi ulang sesudahnya yang menolaknya.
+     *
+     * @param  list<int>  $ids
+     */
+    private function lockPurchaseRequestLinesForLineIds(array $ids): void
+    {
+        if ($ids === []) {
+            return;
+        }
+
+        PurchaseRequestLine::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+    }
+
+    /**
+     * Kunci RabItem terkait guard volume terurut id
+     * (lockForUpdate kelompok, pola existing) di dalam transaksi
+     * yang sama.
+     *
+     * @param  list<int>  $ids
+     */
+    private function lockRabItemsForLineIds(array $ids): void
+    {
+        if ($ids === []) {
+            return;
+        }
+
+        RabItem::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+    }
+
+    /**
+     * Id baris MRQ dari payload mentah untuk penguncian sebelum
+     * resolusi ulang; ekstraksi defensif murni (tanpa validasi —
+     * resolusi ulang yang memutuskan validitas).
+     *
+     * @return list<int>
+     */
+    private function purchaseRequestLineIdsFromRawLines(mixed $rawLines): array
+    {
+        if (! is_array($rawLines)) {
+            return [];
+        }
+
+        $ids = [];
+
+        foreach ($rawLines as $rawLine) {
+            if (! is_array($rawLine)) {
+                continue;
+            }
+
+            $value = $rawLine['purchase_request_line_id'] ?? null;
+
+            if (! is_bool($value) && is_numeric($value) && (int) $value > 0) {
+                $ids[] = (int) $value;
+            }
+        }
+
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * Id RabItem dari payload mentah subkon untuk penguncian
+     * sebelum resolusi ulang (ekstraksi defensif, pola di atas).
+     *
+     * @return list<int>
+     */
+    private function rabItemIdsFromRawLines(mixed $rawLines): array
+    {
+        if (! is_array($rawLines)) {
+            return [];
+        }
+
+        $ids = [];
+
+        foreach ($rawLines as $rawLine) {
+            if (! is_array($rawLine)) {
+                continue;
+            }
+
+            $value = $rawLine['rab_item_id'] ?? null;
+
+            if (! is_bool($value) && is_numeric($value) && (int) $value > 0) {
+                $ids[] = (int) $value;
+            }
+        }
+
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * Id baris MRQ dari baris ter-resolve untuk penguncian di
+     * `updateDraftLines` sesudah header terkunci.
+     *
+     * @param  list<array<string, mixed>>  $lines
+     * @return list<int>
+     */
+    private function purchaseRequestLineIdsFromResolvedLines(array $lines): array
+    {
+        $ids = [];
+
+        foreach ($lines as $line) {
+            $requestLine = $line['purchase_request_line'] ?? null;
+
+            if ($requestLine instanceof PurchaseRequestLine) {
+                $ids[] = (int) $requestLine->id;
+            }
+        }
+
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * Id RabItem dari baris subkon ter-resolve untuk penguncian
+     * di `updateDraftLines` sesudah header terkunci.
+     *
+     * @param  list<array<string, mixed>>  $lines
+     * @return list<int>
+     */
+    private function rabItemIdsFromResolvedLines(array $lines): array
+    {
+        $ids = [];
+
+        foreach ($lines as $line) {
+            $rabItemId = $line['rab_item_id'] ?? null;
+
+            if (! is_bool($rabItemId) && is_numeric($rabItemId) && (int) $rabItemId > 0) {
+                $ids[] = (int) $rabItemId;
+            }
+        }
+
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+
+        return $ids;
     }
 
     /**

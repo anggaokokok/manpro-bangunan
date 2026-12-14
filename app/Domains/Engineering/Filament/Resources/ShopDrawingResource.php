@@ -140,6 +140,8 @@ class ShopDrawingResource extends Resource
                     ->label('File shop drawing')
                     ->disk('s3')
                     ->storeFileNamesIn('file_names')
+                    ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                    ->maxSize(20480)
                     ->visibleOn('create')
                     ->required(),
                 TextInput::make('issuer')

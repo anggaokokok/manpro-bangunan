@@ -280,7 +280,11 @@ class CreateDocumentAttachment extends CreateRecord
             $rawFile = array_values($rawFile)[0] ?? null;
         }
 
-        if (is_string($rawFile) && $rawFile !== '') {
+        // Cleanup kompensasi kegagalan guard proyek: hanya path
+        // temp Livewire yang dihapus; path di luar prefix tidak
+        // disentuh dan tidak menutupi error field asal (penolakan
+        // keras path asing terjadi di resolver utama).
+        if (is_string($rawFile) && $rawFile !== '' && $this->isLivewireTempPath($rawFile)) {
             Storage::disk('s3')->delete($rawFile);
         }
     }
@@ -369,6 +373,7 @@ class CreateDocumentAttachment extends CreateRecord
     private function moveStoredUploadThroughStoreFile(string $rawPath, DocumentAttachmentService $service, int $companyId): array
     {
         $disk = Storage::disk('s3');
+        $this->assertLivewireTempPath($rawPath, 'file');
         $stream = $disk->readStream($rawPath);
 
         if ($stream === false) {
@@ -415,5 +420,36 @@ class CreateDocumentAttachment extends CreateRecord
         }
 
         return [$key, $mimeType, $fileSize, $rawPath];
+    }
+
+    /**
+     * Guard prefix temp Livewire (Task 10): path dari state
+     * FileUpload hanya boleh menunjuk objek temp (di bawah
+     * prefix temp Livewire atau nama polos temp Filament di
+     * root disk); path bersarang di luar prefix ditolak tanpa
+     * dibaca lewat readStream maupun dihapus lewat delete.
+     *
+     * @throws ValidationException
+     */
+    private function assertLivewireTempPath(string $path, string $field): void
+    {
+        if (! $this->isLivewireTempPath($path)) {
+            throw ValidationException::withMessages([
+                $field => ['File upload harus berupa file temp yang valid.'],
+            ]);
+        }
+    }
+
+    private function isLivewireTempPath(string $path): bool
+    {
+        $prefix = rtrim((string) (config('livewire.temporary_file_upload.directory', 'livewire-tmp') ?: 'livewire-tmp'), '/').'/';
+        // Bentuk sah path temp: di bawah prefix temp Livewire,
+        // atau nama file polos hasil simpanan FileUpload Filament
+        // di root disk (tanpa direktori — dibuktikan suite
+        // existing). Path bersarang lain (mis. kunci kanonis
+        // documents/...) selalu ditolak.
+        $isBareTempName = $path !== '' && ! str_contains($path, '/') && ! str_contains($path, '\\');
+
+        return str_starts_with($path, $prefix) || $isBareTempName;
     }
 }

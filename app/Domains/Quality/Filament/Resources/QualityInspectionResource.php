@@ -187,14 +187,18 @@ class QualityInspectionResource extends Resource
                     ->label('Berita acara pemeriksaan')
                     ->disk('s3')
                     ->storeFileNamesIn('signed_minutes_names')
+                    ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                    ->maxSize(20480)
                     ->nullable()
-                    ->helperText('Opsional pada Draft; menjadi bukti gate Accepted saat hasil dicatat.'),
+                    ->helperText('Opsional pada Draft; menjadi bukti gate Accepted saat hasil dicatat. Hanya PDF/JPEG/PNG/XLS/XLSX, maksimum 20 MB.'),
                 FileUpload::make('other')
                     ->label('Checklist / bukti inspeksi')
                     ->disk('s3')
                     ->storeFileNamesIn('other_names')
+                    ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                    ->maxSize(20480)
                     ->nullable()
-                    ->helperText('Opsional pada Draft; menjadi bukti gate Accepted saat hasil dicatat.'),
+                    ->helperText('Opsional pada Draft; menjadi bukti gate Accepted saat hasil dicatat. Hanya PDF/JPEG/PNG/XLS/XLSX, maksimum 20 MB.'),
             ]);
     }
 

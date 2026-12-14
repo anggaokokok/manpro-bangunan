@@ -183,8 +183,10 @@ class LabTestResource extends Resource
                     ->label('Hasil lab')
                     ->disk('s3')
                     ->storeFileNamesIn('lab_result_names')
+                    ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                    ->maxSize(20480)
                     ->nullable()
-                    ->helperText('Opsional pada Draft; menjadi bukti gate Pass saat hasil dicatat.'),
+                    ->helperText('Opsional pada Draft; menjadi bukti gate Pass saat hasil dicatat. Hanya PDF/JPEG/PNG/XLS/XLSX, maksimum 20 MB.'),
             ]);
     }
 

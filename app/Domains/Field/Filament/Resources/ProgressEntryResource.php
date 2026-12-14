@@ -191,26 +191,34 @@ class ProgressEntryResource extends Resource
                     ->label('Backup kuantitas')
                     ->disk('s3')
                     ->storeFileNamesIn('backup_quantity_names')
+                    ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                    ->maxSize(20480)
                     ->nullable()
-                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname.'),
+                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname. Hanya PDF/JPEG/PNG/XLS/XLSX, maksimum 20 MB.'),
                 FileUpload::make('photo_before')
                     ->label('Foto sebelum')
                     ->disk('s3')
                     ->storeFileNamesIn('photo_before_names')
+                    ->acceptedFileTypes(['image/jpeg', 'image/png'])
+                    ->maxSize(10240)
                     ->nullable()
-                    ->helperText('Opsional pada Draft; wajib hanya pada entry pertama per item RAB.'),
+                    ->helperText('Opsional pada Draft; wajib hanya pada entry pertama per item RAB. Hanya JPEG/PNG, maksimum 10 MB.'),
                 FileUpload::make('photo_during')
                     ->label('Foto selama')
                     ->disk('s3')
                     ->storeFileNamesIn('photo_during_names')
+                    ->acceptedFileTypes(['image/jpeg', 'image/png'])
+                    ->maxSize(10240)
                     ->nullable()
-                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname.'),
+                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname. Hanya JPEG/PNG, maksimum 10 MB.'),
                 FileUpload::make('photo_after')
                     ->label('Foto sesudah')
                     ->disk('s3')
                     ->storeFileNamesIn('photo_after_names')
+                    ->acceptedFileTypes(['image/jpeg', 'image/png'])
+                    ->maxSize(10240)
                     ->nullable()
-                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname.'),
+                    ->helperText('Opsional pada Draft; wajib ada sebagai bukti gate saat pengajuan opname. Hanya JPEG/PNG, maksimum 10 MB.'),
             ]);
     }
 
