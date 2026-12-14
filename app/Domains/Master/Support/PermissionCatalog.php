@@ -319,6 +319,12 @@ class PermissionCatalog
             // Halaman tidak pernah menulis; kurva rencana dan
             // biaya dibaca dari service pemiliknya.
             'reports.curve.view',
+            // Reports dashboard direksi (Task 2 Tahap 8): hanya
+            // permission view widget dashboard baca (kartu
+            // ringkasan dan tabel proyek perlu perhatian).
+            // Widget tidak pernah menulis; seluruh angka
+            // diturunkan dari service pemiliknya.
+            'reports.dashboard.view',
         ];
     }
 }
