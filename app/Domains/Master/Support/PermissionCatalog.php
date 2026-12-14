@@ -287,6 +287,13 @@ class PermissionCatalog
             'fieldhr.attendance.view',
             'fieldhr.attendance.create',
             'fieldhr.attendance.update',
+            // Payroll entry (Task 8 Tahap 6): view (list/view),
+            // create (halaman create lewat service). `update`
+            // sengaja TIDAK di-seed: tidak ada permukaan edit
+            // (record kewajiban terposting; koreksi lewat entri
+            // baru). `delete` juga tidak di-seed.
+            'fieldhr.payroll-entries.view',
+            'fieldhr.payroll-entries.create',
         ];
     }
 }
