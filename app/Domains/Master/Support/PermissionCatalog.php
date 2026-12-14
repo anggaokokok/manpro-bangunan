@@ -242,6 +242,15 @@ class PermissionCatalog
             'quality.inspections.view',
             'quality.inspections.create',
             'quality.inspections.update',
+            // Uji lab (Task 2 Tahap 6): view (list/view), create
+            // (halaman create lewat service), update (edit Draft +
+            // field berkas hasil lab + aksi catat hasil). `delete`
+            // sengaja TIDAK di-seed: tidak ada permukaan hapus.
+            // Hasil Pass/Fail dicatat aktor lab/QC lewat service —
+            // bukan permission approval baru, tanpa ambang otomatis.
+            'quality.lab-tests.view',
+            'quality.lab-tests.create',
+            'quality.lab-tests.update',
         ];
     }
 }

@@ -10,6 +10,7 @@ use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Support\HasAuditLog;
 use App\Domains\Platform\Support\HasCompanyBranch;
+use App\Domains\Quality\Models\LabTest;
 use App\Domains\Quality\Models\QualityInspection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -224,5 +225,18 @@ class ProgressEntry extends Model
     public function qualityInspections(): HasMany
     {
         return $this->hasMany(QualityInspection::class, 'progress_entry_id');
+    }
+
+    /**
+     * Uji lab yang spesifik untuk entry ini (Task 2 Tahap 6, FK
+     * `progress_entry_id`); uji umum tanpa entry spesifik tidak
+     * muncul di relasi ini — definisi covering gate-nya hidup di
+     * LabTestService::gateResultForEntry.
+     *
+     * @return HasMany<LabTest, $this>
+     */
+    public function labTests(): HasMany
+    {
+        return $this->hasMany(LabTest::class, 'progress_entry_id');
     }
 }

@@ -10,6 +10,7 @@ use App\Domains\Master\Models\Unit;
 use App\Domains\Master\Models\WorkItem;
 use App\Domains\Platform\Audit\Support\HasAuditLog;
 use App\Domains\Platform\Support\HasCompanyBranch;
+use App\Domains\Quality\Models\LabTest;
 use App\Domains\Quality\Models\QualityInspection;
 use App\Domains\Quality\Models\QualityPlan;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -176,6 +177,19 @@ class RabItem extends Model
     public function qualityInspections(): HasMany
     {
         return $this->hasMany(QualityInspection::class);
+    }
+
+    /**
+     * Uji lab atas item ini (Task 2 Tahap 6), termasuk yang
+     * spesifik untuk satu ProgressEntry dan yang umum. Sampel
+     * boleh dicatat untuk item tanpa flag requires_lab_test;
+     * kewajiban gate dibaca Task 4.
+     *
+     * @return HasMany<LabTest, $this>
+     */
+    public function labTests(): HasMany
+    {
+        return $this->hasMany(LabTest::class);
     }
 
     /**
