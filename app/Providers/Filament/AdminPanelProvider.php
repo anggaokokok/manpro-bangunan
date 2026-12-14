@@ -27,6 +27,7 @@ use App\Domains\Field\Filament\Resources\OpnamePeriodResource;
 use App\Domains\Field\Filament\Resources\ProgressEntryResource;
 use App\Domains\FieldHR\Filament\Resources\AttendanceResource;
 use App\Domains\FieldHR\Filament\Resources\PayrollEntryResource;
+use App\Domains\Finance\Filament\Pages\BudgetActualPage;
 use App\Domains\Finance\Filament\Resources\FinancialTransactionResource;
 use App\Domains\Finance\Filament\Resources\InvoiceResource;
 use App\Domains\HSE\Filament\Resources\IncidentResource;
@@ -159,6 +160,7 @@ class AdminPanelProvider extends PanelProvider
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
                 Dashboard::class,
+                BudgetActualPage::class,
             ])
             ->discoverWidgets(in: app_path('Filament/Widgets'), for: 'App\Filament\Widgets')
             ->widgets([

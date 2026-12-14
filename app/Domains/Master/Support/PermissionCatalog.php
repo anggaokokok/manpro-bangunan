@@ -309,6 +309,11 @@ class PermissionCatalog
             'finance.invoices.view',
             'finance.invoices.create',
             'finance.invoices.update',
+            // Finance budget vs actual (Task 8 Tahap 7): hanya
+            // permission view halaman baca budget-actual. Halaman
+            // tidak pernah menulis; angka actual diturunkan
+            // BudgetActualService read-only dari ledger pemiliknya.
+            'finance.budget-actual.view',
         ];
     }
 }
