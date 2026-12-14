@@ -325,6 +325,12 @@ class PermissionCatalog
             // Widget tidak pernah menulis; seluruh angka
             // diturunkan dari service pemiliknya.
             'reports.dashboard.view',
+            // Reports laporan owner (Task 3 Tahap 8): hanya
+            // permission view halaman baca laporan owner dan
+            // unduh PDF resminya. Halaman/PDF tidak pernah
+            // menulis; seluruh angka diturunkan dari service
+            // pemiliknya.
+            'reports.owner-report.view',
         ];
     }
 }

@@ -65,6 +65,7 @@ use App\Domains\Quality\Filament\Resources\LabTestResource;
 use App\Domains\Quality\Filament\Resources\NonConformanceResource;
 use App\Domains\Quality\Filament\Resources\QualityInspectionResource;
 use App\Domains\Quality\Filament\Resources\QualityPlanResource;
+use App\Domains\Reports\Filament\Pages\OwnerReportPage;
 use App\Domains\Reports\Filament\Pages\SCurvePage;
 use App\Domains\Reports\Filament\Widgets\AttentionProjectsWidget;
 use App\Domains\Reports\Filament\Widgets\DashboardStatsWidget;
@@ -165,6 +166,7 @@ class AdminPanelProvider extends PanelProvider
                 Dashboard::class,
                 BudgetActualPage::class,
                 SCurvePage::class,
+                OwnerReportPage::class,
             ])
             ->discoverWidgets(in: app_path('Filament/Widgets'), for: 'App\Filament\Widgets')
             ->widgets([
