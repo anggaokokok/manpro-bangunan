@@ -508,9 +508,12 @@ class InvoiceService
         $totalNet = '0.00';
 
         foreach ($eligibleVolumes as $itemId => $cumulativeVolume) {
+            // Ruling Task 3: item terarsip dengan progres Approved
+            // historis tetap tertagih — tanpa filter deleted_at di
+            // sini; filter project_id dan penjaga lain dipertahankan.
+            // Anti-arsip hanya berlaku untuk penugasan BARU.
             $item = RabItem::query()
                 ->withoutGlobalScopes()
-                ->whereNull('deleted_at')
                 ->where('project_id', $projectId)
                 ->find($itemId);
 

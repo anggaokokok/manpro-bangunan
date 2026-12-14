@@ -111,6 +111,36 @@ class InvoiceTest extends TestCase
         $this->assertFalse(in_array('Illuminate\Database\Eloquent\SoftDeletes', class_uses_recursive(InvoiceLine::class), true));
     }
 
+    public function test_archived_rab_item_with_approved_progress_remains_billable_on_draft_invoice(): void
+    {
+        // Ruling Task 3: RabItem yang diarsipkan SESUDAH entry Approved-nya
+        // ada tetap tertagih pada invoice historis (snapshot mengikuti
+        // RabItem); anti-arsip hanya untuk penugasan baru. Pola arsip
+        // existing: forceFill deleted_at + saveQuietly.
+        [$company, $branch, $project, $contract, $item, $actor, $opname1] = $this->scenarioWithApprovedOpname('40.0000');
+        $this->useCompanyContext($actor);
+        $item->forceFill(['deleted_at' => now()])->saveQuietly();
+        $this->assertNotNull(RabItem::withTrashed()->findOrFail($item->id)->deleted_at);
+
+        $invoice = app(InvoiceService::class)->createDraft([
+            'opname_period_id' => $opname1->id,
+            'invoice_date' => '2026-04-05',
+        ], $actor);
+
+        $this->assertSame('Draft', $invoice->status);
+        $this->assertSame(1, $invoice->lines->count());
+        $line = $invoice->lines->first();
+        $this->assertNotNull($line);
+        $this->assertSame((int) $item->id, (int) $line->rab_item_id);
+        $this->assertSame('40.0000', $line->cumulative_volume);
+        $this->assertSame('200000.00', $line->unit_price);
+        $this->assertSame('8000000.00', $line->gross_amount);
+        $this->assertSame('400000.00', $line->retention_amount);
+        $this->assertSame('7600000.00', $line->net_amount);
+        $this->assertSame('8000000.00', $invoice->gross_amount);
+        $this->assertSame('7600000.00', $invoice->net_amount);
+    }
+
     public function test_second_invoice_bills_only_delta_since_previous_binding_invoice(): void
     {
         // Opname2 Approved sesudahnya: entry Approved period_volume 10.0000
