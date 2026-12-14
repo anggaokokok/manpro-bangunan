@@ -47,11 +47,15 @@ use Illuminate\Validation\ValidationException;
  * wajib seproyek dengan transmittal
  * (`TRANSMITTAL_ATTACHMENT_CROSS_PROJECT`), dan pasangan
  * (transmittal, attachment) belum ada barisnya
- * (`TRANSMITTAL_ATTACHMENT_DUPLICATE`). Brief tidak mensyaratkan
- * status attachment tertentu untuk dikirim, jadi service ini
- * tidak menambah gerbang status di luar ketiganya. Attachment
- * tanpa proyek (project_id null) mengikuti bunyi brief: lolos
- * pemeriksaan proyek.
+ * (`TRANSMITTAL_ATTACHMENT_DUPLICATE`). Gerbang status
+ * attachment HANYA ditegakkan di send() (keputusan produk
+ * Tahap 5): create/addLine Draft tetap boleh merakit attachment
+ * Draft untuk persiapan, tetapi setiap attachment baris wajib
+ * Submitted/Approved (DocumentAttachmentService::satisfiesGate)
+ * pada saat send — selain itu send ditolak
+ * TRANSMITTAL_ATTACHMENT_NOT_USABLE. Attachment tanpa proyek
+ * (project_id null) mengikuti bunyi brief: lolos pemeriksaan
+ * proyek.
  *
  * Baris hanya dapat ditambah/dihapus selama header Draft
  * (`TRANSMITTAL_NOT_DRAFT`). removeLine memakai forceDelete
@@ -64,8 +68,11 @@ use Illuminate\Validation\ValidationException;
  * tersendiri: audit generik baris ditekan di service ini
  * sehingga satu transisi transmittal tetap satu baris audit.
  *
- * send hanya dari Draft dan wajib ≥ 1 baris
- * (`TRANSMITTAL_NO_LINES`); confirmReceipt hanya dari Sent.
+ * send hanya dari Draft, wajib ≥ 1 baris
+ * (`TRANSMITTAL_NO_LINES`), dan setiap attachment baris wajib
+ * lolos gerbang Submitted/Approved
+ * (`TRANSMITTAL_ATTACHMENT_NOT_USABLE`); confirmReceipt hanya
+ * dari Sent.
  * Pelanggaran status transisi memakai
  * `TRANSMITTAL_INVALID_TRANSITION`. Setiap transisi menulis
  * tepat satu baris audit manual (event `sent`/`received`,
@@ -79,7 +86,8 @@ use Illuminate\Validation\ValidationException;
  * (fix round 1, pola DocumentAttachmentService::lockAttachment):
  * di awal DB::transaction masing-masing, header dimuat ulang
  * dengan lockForUpdate dan seluruh cek otoritatif
- * (scope/Closed/status/duplikat/jumlah baris) dijalankan ulang
+ * (scope/Closed/status/duplikat/jumlah baris, dan khusus send:
+ * gerbang status attachment) dijalankan ulang
  * pada instance terkunci sebelum mutasi+audit ditulis. Cek
  * pra-transaksi yang murah tetap ada sebagai fast-fail dengan
  * urutan exception yang sama, tetapi tidak pernah menjadi
@@ -103,6 +111,7 @@ class DocumentTransmittalService
         private readonly AuditLogger $auditLogger,
         private readonly CompanyContext $companyContext,
         private readonly DocumentNumberService $documentNumberService,
+        private readonly DocumentAttachmentService $attachmentService,
     ) {}
 
     /**
@@ -302,8 +311,8 @@ class DocumentTransmittalService
      * baris audit manual event `sent`. Baris membeku sesudah ini.
      *
      * @throws AuthorizationException Bila aktor di luar scope strict header
-     * @throws DomainException PROJECT_CLOSED | TRANSMITTAL_INVALID_TRANSITION | TRANSMITTAL_NO_LINES
-     * @throws ModelNotFoundException Bila header tidak ada/terarsip
+     * @throws DomainException PROJECT_CLOSED | TRANSMITTAL_INVALID_TRANSITION | TRANSMITTAL_NO_LINES | TRANSMITTAL_ATTACHMENT_NOT_USABLE
+     * @throws ModelNotFoundException Bila header atau attachment baris tidak ada/terarsip
      */
     public function send(int $transmittalId, User $actor): DocumentTransmittal
     {
@@ -318,6 +327,10 @@ class DocumentTransmittalService
         if ($transmittal->lines()->count() < 1) {
             throw new DomainException('TRANSMITTAL_NO_LINES');
         }
+
+        // Fast-fail gerbang attachment sebelum transaksi dibuka;
+        // keputusan akhir tetap cek otoritatif di dalam transaksi.
+        $this->assertAllLinesGateUsable($transmittal);
 
         $actorId = (int) $actor->getAuthIdentifier();
 
@@ -336,6 +349,11 @@ class DocumentTransmittalService
             if ($locked->lines()->count() < 1) {
                 throw new DomainException('TRANSMITTAL_NO_LINES');
             }
+
+            // Gerbang attachment otoritatif pada instance terkunci:
+            // perubahan status attachment sesudah fast-fail di atas
+            // (mis. Submitted -> Rejected) tetap terlihat di sini.
+            $this->assertAllLinesGateUsable($locked);
 
             $beforeStatus = (string) $locked->status;
 
@@ -575,6 +593,39 @@ class DocumentTransmittalService
     {
         if ($transmittal->status !== DocumentTransmittal::STATUS_DRAFT) {
             throw new DomainException('TRANSMITTAL_NOT_DRAFT');
+        }
+    }
+
+    /**
+     * Gerbang SEND: setiap attachment yang dirujuk baris
+     * transmittal wajib Submitted/Approved (satisfiesGate).
+     * Attachment dimuat ulang per baris tanpa global scope lewat
+     * findAttachmentForLine (findOrFail pola existing: attachment
+     * yang hilang/terarsip sejak Draft dibuat gagal fail-closed
+     * sebagai ModelNotFoundException, bukan lolos diam-diam).
+     *
+     * Dipanggil dua kali oleh send(): fast-fail sebelum transaksi
+     * dan otoritatif pada instance terkunci di dalam transaksi,
+     * sehingga perubahan status di antara cek-kirim tidak lolos.
+     *
+     * @throws DomainException TRANSMITTAL_ATTACHMENT_NOT_USABLE
+     * @throws ModelNotFoundException Bila attachment baris tidak ada/terarsip
+     */
+    private function assertAllLinesGateUsable(DocumentTransmittal $transmittal): void
+    {
+        $lines = DocumentTransmittalLine::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('document_transmittal_id', (int) $transmittal->id)
+            ->orderBy('id')
+            ->get();
+
+        foreach ($lines as $line) {
+            $attachment = $this->findAttachmentForLine((int) $line->document_attachment_id);
+
+            if (! $this->attachmentService->satisfiesGate($attachment)) {
+                throw new DomainException('TRANSMITTAL_ATTACHMENT_NOT_USABLE');
+            }
         }
     }
 

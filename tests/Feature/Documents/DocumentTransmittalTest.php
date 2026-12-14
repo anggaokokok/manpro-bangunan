@@ -439,4 +439,101 @@ class DocumentTransmittalTest extends TestCase
             ->where('event', 'sent')
             ->count());
     }
+
+    public function test_send_rejects_transmittal_with_non_gate_attachment(): void
+    {
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $project = Project::factory()->create(['company_id' => $company->id, 'code' => 'PRJ001']);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $attachment = DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id, 'status' => 'Draft', 'register_number' => 'REG-GATE-1',
+        ]);
+        $this->useCompanyContext($actor);
+        $service = app(DocumentTransmittalService::class);
+
+        $transmittal = $service->create(['project_id' => $project->id, 'sender_name' => 'Kontraktor', 'recipient_name' => 'Owner'], $actor);
+        $service->addLine($transmittal->id, $attachment->id, $actor);
+
+        // Transmittal Draft dengan satu baris attachment Draft.
+        try {
+            $service->send($transmittal->id, $actor);
+            $this->fail('send dengan attachment Draft harus ditolak');
+        } catch (DomainException $e) {
+            $this->assertSame('TRANSMITTAL_ATTACHMENT_NOT_USABLE', $e->getMessage());
+        }
+
+        $this->assertSame('Draft', $transmittal->fresh()->status);
+        $this->assertNull($transmittal->fresh()->sent_at);
+        $this->assertSame(0, AuditLog::query()
+            ->where('auditable_type', DocumentTransmittal::class)
+            ->where('auditable_id', $transmittal->id)
+            ->where('event', 'sent')
+            ->count());
+
+        // Sesudah attachment di-submit (Submitted) -> send berhasil.
+        $attachment->forceFill(['status' => 'Submitted'])->saveQuietly();
+        $service->send($transmittal->id, $actor);
+
+        $this->assertSame('Sent', $transmittal->fresh()->status);
+        $this->assertNotNull($transmittal->fresh()->sent_at);
+        $this->assertSame(1, AuditLog::query()
+            ->where('auditable_type', DocumentTransmittal::class)
+            ->where('auditable_id', $transmittal->id)
+            ->where('event', 'sent')
+            ->count());
+
+        // Attachment yang berubah Rejected sesudah addLine -> send ditolak lagi.
+        $rejectedAttachment = DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id, 'status' => 'Submitted', 'register_number' => 'REG-GATE-2',
+        ]);
+        $rejectedTransmittal = $service->create(['project_id' => $project->id, 'sender_name' => 'Kontraktor', 'recipient_name' => 'Owner'], $actor);
+        $service->addLine($rejectedTransmittal->id, $rejectedAttachment->id, $actor);
+        $rejectedAttachment->forceFill(['status' => 'Rejected'])->saveQuietly();
+
+        try {
+            $service->send($rejectedTransmittal->id, $actor);
+            $this->fail('send dengan attachment Rejected harus ditolak');
+        } catch (DomainException $e) {
+            $this->assertSame('TRANSMITTAL_ATTACHMENT_NOT_USABLE', $e->getMessage());
+        }
+
+        $this->assertSame('Draft', $rejectedTransmittal->fresh()->status);
+        $this->assertNull($rejectedTransmittal->fresh()->sent_at);
+        $this->assertSame(0, AuditLog::query()
+            ->where('auditable_type', DocumentTransmittal::class)
+            ->where('auditable_id', $rejectedTransmittal->id)
+            ->where('event', 'sent')
+            ->count());
+    }
+
+    public function test_create_and_add_line_still_allow_draft_attachments_for_assembly(): void
+    {
+        $company = Company::factory()->create(['code' => 'KNS']);
+        $project = Project::factory()->create(['company_id' => $company->id, 'code' => 'PRJ001']);
+        $actor = User::factory()->create(['company_id' => $company->id]);
+        $draftViaCreate = DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id, 'status' => 'Draft', 'register_number' => 'REG-ASSEMBLY-1',
+        ]);
+        $draftViaAddLine = DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'project_id' => $project->id, 'status' => 'Draft', 'register_number' => 'REG-ASSEMBLY-2',
+        ]);
+        $this->useCompanyContext($actor);
+        $service = app(DocumentTransmittalService::class);
+
+        $transmittal = $service->create([
+            'project_id' => $project->id,
+            'sender_name' => 'Kontraktor',
+            'recipient_name' => 'Owner',
+            'attachment_ids' => [$draftViaCreate->id],
+        ], $actor);
+
+        $this->assertSame('Draft', $transmittal->fresh()->status);
+        $this->assertSame(1, $transmittal->fresh()->lines()->count());
+
+        $service->addLine($transmittal->id, $draftViaAddLine->id, $actor);
+
+        $this->assertSame('Draft', $transmittal->fresh()->status);
+        $this->assertNull($transmittal->fresh()->sent_at);
+        $this->assertSame(2, $transmittal->fresh()->lines()->count());
+    }
 }
