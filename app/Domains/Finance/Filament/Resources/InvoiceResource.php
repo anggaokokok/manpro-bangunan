@@ -8,6 +8,7 @@ use App\Domains\Finance\Filament\Resources\Pages\EditInvoice;
 use App\Domains\Finance\Filament\Resources\Pages\ListInvoices;
 use App\Domains\Finance\Filament\Resources\Pages\ViewInvoice;
 use App\Domains\Finance\Models\Invoice;
+use App\Domains\Finance\Services\FinancialTransactionService;
 use App\Domains\Finance\Services\InvoiceService;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
@@ -43,7 +44,10 @@ use Illuminate\Validation\ValidationException;
  * gate (dua tipe), ubah info faktur pajak, dan cancel draft.
  * Tidak ada aksi hapus generik; submit approval bernomor
  * (Task 3) adalah aksi tabel `submit` di daftar ini dan aksi
- * header di halaman view-nya.
+ * header di halaman view-nya; penerimaan termin (Task 4)
+ * adalah aksi tabel `receivePayment` di daftar ini untuk
+ * invoice Approved, memanggil
+ * FinancialTransactionService::receiveInvoicePayment.
  *
  * Daftar mengikuti semantik baca lenient entitas baru: aktor
  * platform tanpa filter; aktor terikat hanya company-nya, dan
@@ -122,6 +126,9 @@ class InvoiceResource extends Resource
             'PERIOD_NOT_DEFINED' => 'Periode tanggal invoice belum terdefinisi.',
             'APPROVAL_CHAIN_NOT_CONFIGURED' => 'Rantai approval invoice belum dikonfigurasi.',
             'APPROVAL_ALREADY_PENDING' => 'Pengajuan approval invoice sudah berjalan.',
+            'INVOICE_NOT_PAYABLE' => 'Invoice hanya dapat menerima pembayaran pada status Approved.',
+            'FINANCE_ALLOCATION_EXCEEDS_REMAINING' => 'Nominal penerimaan melampaui sisa tagihan invoice.',
+            'EXCHANGE_RATE_NOT_FOUND' => 'Kurs mata uang penerimaan terhadap mata uang proyek tidak ditemukan.',
             default => 'Data termin tidak valid.',
         };
     }
@@ -397,6 +404,84 @@ class InvoiceResource extends Resource
                         } catch (ValidationException) {
                             Notification::make()
                                 ->title('Data termin tidak valid.')
+                                ->danger()
+                                ->send();
+                        } catch (DomainException $e) {
+                            Notification::make()
+                                ->title(InvoiceResource::domainExceptionTitle($e))
+                                ->danger()
+                                ->send();
+                        } catch (ModelNotFoundException) {
+                            Notification::make()
+                                ->title('Invoice termin tidak ditemukan.')
+                                ->danger()
+                                ->send();
+                        }
+                    }),
+                Action::make('receivePayment')
+                    ->label('Terima pembayaran termin')
+                    ->form([
+                        DatePicker::make('transaction_date')
+                            ->label('Tanggal penerimaan')
+                            ->required()
+                            ->helperText('Format Y-m-d.'),
+                        TextInput::make('amount')
+                            ->label('Nominal penerimaan')
+                            ->required()
+                            ->helperText('Angka desimal > 0 maksimal 2 digit desimal, dalam mata uang penerimaan.'),
+                        TextInput::make('currency_code')
+                            ->label('Mata uang penerimaan')
+                            ->nullable()
+                            ->maxLength(255)
+                            ->helperText('Kosong mengikuti mata uang invoice.'),
+                        TextInput::make('reference')
+                            ->label('Referensi transfer')
+                            ->nullable()
+                            ->maxLength(255),
+                        Textarea::make('notes')
+                            ->label('Catatan')
+                            ->nullable()
+                            ->columnSpanFull(),
+                    ])
+                    ->visible(static function (Invoice $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User
+                            && $record->status === Invoice::STATUS_APPROVED
+                            && $user->can('update', $record);
+                    })
+                    ->action(static function (Invoice $record, array $data): void {
+                        $actor = auth()->user();
+
+                        // Gerbang aksi penerimaan: boleh update
+                        // record (strict + bukan Closed); service
+                        // memeriksa ulang scope/Closed/status/
+                        // periode/plafon sebelum tulis kas, lalu
+                        // memicu transisi Paid tergate berkas.
+                        if (! $actor instanceof User
+                            || ! $actor->can('update', $record)) {
+                            abort(403);
+                        }
+
+                        try {
+                            app(FinancialTransactionService::class)->receiveInvoicePayment([
+                                'invoice_id' => (int) $record->getKey(),
+                                'transaction_date' => InvoiceResource::normalizeFormDate($data['transaction_date'] ?? null),
+                                'amount' => $data['amount'] ?? null,
+                                'currency_code' => $data['currency_code'] ?? null,
+                                'reference' => $data['reference'] ?? null,
+                                'notes' => $data['notes'] ?? null,
+                            ], $actor);
+
+                            Notification::make()
+                                ->title('Penerimaan pembayaran termin berhasil dicatat.')
+                                ->success()
+                                ->send();
+                        } catch (AuthorizationException) {
+                            abort(403);
+                        } catch (ValidationException) {
+                            Notification::make()
+                                ->title('Data penerimaan termin tidak valid.')
                                 ->danger()
                                 ->send();
                         } catch (DomainException $e) {

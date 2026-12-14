@@ -316,8 +316,13 @@ class InvoiceService
      * `invoice_document`) pada invoice: storeFile kanonis ->
      * attach (nomor register memakai kode proyek) -> submit
      * lampiran, seluruhnya dalam runWith(scope invoice, aktor).
-     * Mengembalikan lampiran berstatus Submitted (gate-usable).
-     * Task 4 menambah transisi Paid sesudah langkah ini.
+     * Sesudah lampiran Submitted, `transitionToPaidIfSettled`
+     * dipanggil (Task 4): melengkapi BA/berkas terakhir pada
+     * invoice yang kumulatif diterimanya sudah lunas memicu
+     * transisi Paid yang tertunda — tanpa efek (false) pada
+     * status bukan Approved, kumulatif kurang, atau gate lain
+     * belum lengkap. Mengembalikan lampiran berstatus
+     * Submitted (gate-usable).
      *
      * @throws AuthorizationException Bila aktor di luar scope strict proyek
      * @throws DomainException PROJECT_CLOSED | INVOICE_NOT_ATTACHABLE | ATTACHMENT_FILE_STORE_FAILED
@@ -351,7 +356,7 @@ class InvoiceService
             $companyId,
             $branchId,
             $actorId,
-            function () use ($invoice, $file, $type, $actorId, $normalizedIssuer, $project, $branchId): DocumentAttachment {
+            function () use ($invoice, $file, $type, $actor, $actorId, $normalizedIssuer, $project, $branchId): DocumentAttachment {
                 $filePath = $this->attachmentService->storeFile($file, (int) $invoice->company_id);
 
                 // Kegagalan attach() sesudah kunci kanonis lahir
@@ -376,6 +381,13 @@ class InvoiceService
                 }
 
                 $submitted = $this->attachmentService->submit((int) $attachment->id, $actorId);
+
+                // Berkas terakhir yang melengkapi gerbang pada
+                // invoice lunas memicu transisi Paid yang
+                // tertunda; false tanpa efek bila status bukan
+                // Approved / kumulatif kurang / gate lain belum
+                // lengkap (exception scope/Closed tetap diteruskan).
+                $this->transitionToPaidIfSettled((int) $invoice->id, $actor);
 
                 return $submitted->fresh() ?? $submitted;
             },

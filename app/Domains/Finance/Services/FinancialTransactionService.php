@@ -5,6 +5,7 @@ namespace App\Domains\Finance\Services;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Finance\Models\FinancialTransaction;
+use App\Domains\Finance\Models\Invoice;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Currency\Services\CurrencyService;
 use App\Domains\Platform\Periods\Services\PeriodLockService;
@@ -17,16 +18,18 @@ use DateTimeInterface;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
  * Satu-satunya penulis ledger kas `financial_transactions`
  * (fondasi Tahap 7, Task 1): kas manual direct/overhead/other
- * lahir lewat `createManual()` di sini; penerimaan termin,
- * pembayaran hutang/upah, dan pelepasan retensi menambah
- * method alokasi pada service yang sama di task pemiliknya
- * (Task 4-7) dengan helper privat yang lahir di task ini.
+ * lahir lewat `createManual()` di sini; penerimaan termin
+ * lahir lewat `receiveInvoicePayment()` (Task 4); pembayaran
+ * hutang/upah dan pelepasan retensi menambah method alokasi
+ * pada service yang sama di task pemiliknya (Task 5-7)
+ * dengan helper privat yang lahir di task ini.
  *
  * Urutan `createManual()` dikunci dua lapis fail-closed:
  * proyek dimuat tanpa global scope (`whereNull('deleted_at')`
@@ -62,6 +65,7 @@ class FinancialTransactionService
         private readonly CurrencyService $currencyService,
         private readonly PeriodLockService $periodLockService,
         private readonly CompanyContext $companyContext,
+        private readonly InvoiceService $invoiceService,
     ) {}
 
     /**
@@ -96,7 +100,10 @@ class FinancialTransactionService
         $transactionDateAt = new DateTimeImmutable($transactionDate);
 
         $amount = $this->normalizeAmount($data['amount'] ?? null);
-        $currencyCode = $this->resolveCurrencyCode($data['currency_code'] ?? null, $project);
+        $currencyCode = $this->resolveCurrencyCode(
+            $data['currency_code'] ?? null,
+            strtoupper(trim((string) $project->currency_code)),
+        );
         $rabItemId = $this->resolveRabItemId($data['rab_item_id'] ?? null, $category, $project);
         $purchaseOrderId = $this->resolvePurchaseOrderId($data['purchase_order_id'] ?? null, $project);
 
@@ -152,6 +159,156 @@ class FinancialTransactionService
                         'notes' => $notes,
                         'recorded_by' => $actorId,
                     ]);
+                });
+            },
+        );
+    }
+
+    /**
+     * Catat penerimaan termin: kas masuk `termin_receipt`
+     * teralokasi ke satu invoice Approved (Task 4). `$data`:
+     * invoice_id, transaction_date, amount, currency_code?,
+     * reference?, notes? — field transfer
+     * (`category`/`direction`/`allocation_*`/`rab_item_id`/
+     * `payable_id`/`payroll_entry_id`/`contract_id`) pada
+     * `$data` diabaikan; service menurunkan
+     * category=`termin_receipt`, direction=`in`, invoice_id,
+     * dan project_id invoice.
+     *
+     * Urutan pola Task 1: invoice dimuat tanpa trashed
+     * (`ModelNotFoundException`), scope strict aktor terhadap
+     * proyek invoice, proyek tidak Closed, status wajib
+     * Approved (`INVOICE_NOT_PAYABLE` untuk
+     * Draft/Submitted/Rejected/Paid/Cancelled — penerimaan
+     * sesudah Paid tidak pernah tercatat), tanggal parse
+     * ketat, nominal regex unsigned > 0 maksimal 2dp, mata
+     * uang (kosong = mata uang invoice), snapshot kurs
+     * transaksi ke proyek, konversi target ke mata uang
+     * invoice (`allocation_amount`; sama mata uang =
+     * nominal apa adanya, selain itu bcmul snapshotRate
+     * tanpa toleransi), lalu `ensureOpen` fail-fast. Satu
+     * `DB::transaction` dalam `runWith(scope proyek, aktor)`
+     * mengunci proyek lalu invoice, memeriksa ulang
+     * scope/Closed/`ensureOpen`/status Approved, menolak
+     * kumulatif existing + alokasi baru > `net_amount`
+     * (`FINANCE_ALLOCATION_EXCEEDS_REMAINING`) sebelum tulis
+     * apa pun, menulis satu baris kas (audit generik
+     * `created`), lalu memanggil
+     * `InvoiceService::transitionToPaidIfSettled` dalam
+     * transaksi yang sama — invoice menjadi Paid hanya bila
+     * kumulatif ≥ net DAN gerbang berkas §7.3 lolos; bila
+     * berkas belum lengkap tulisan kas tetap ter-commit dan
+     * invoice tetap Approved tanpa exception (ruling P3).
+     * Penerimaan parsial didukung: status invoice tetap
+     * Approved sampai Paid.
+     *
+     * @param  array<string, mixed>  $data
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek invoice
+     * @throws DomainException PROJECT_CLOSED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | EXCHANGE_RATE_NOT_FOUND | INVOICE_NOT_PAYABLE | FINANCE_ALLOCATION_EXCEEDS_REMAINING
+     * @throws ModelNotFoundException Bila invoice/proyek tidak ada atau terarsip
+     * @throws ValidationException Bila transaction_date/amount/currency_code tidak valid
+     */
+    public function receiveInvoicePayment(array $data, User $actor): FinancialTransaction
+    {
+        $invoice = $this->findInvoiceForReceipt($data['invoice_id'] ?? null);
+        $project = $this->findProject((int) $invoice->project_id);
+        $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
+
+        if ($invoice->status !== Invoice::STATUS_APPROVED) {
+            throw new DomainException('INVOICE_NOT_PAYABLE');
+        }
+
+        $transactionDate = $this->parseDate($data['transaction_date'] ?? null, 'transaction_date');
+
+        $companyId = (int) $project->company_id;
+        $branchId = $project->branch_id !== null ? (int) $project->branch_id : null;
+        $projectId = (int) $project->id;
+        $invoiceId = (int) $invoice->id;
+        $actorId = (int) $actor->getAuthIdentifier();
+        $transactionDateAt = new DateTimeImmutable($transactionDate);
+
+        $amount = $this->normalizeAmount($data['amount'] ?? null);
+        $invoiceCurrency = strtoupper(trim((string) $invoice->currency_code));
+        $currencyCode = $this->resolveCurrencyCode($data['currency_code'] ?? null, $invoiceCurrency);
+
+        $projectCurrency = strtoupper(trim((string) $project->currency_code));
+        $exchangeRate = $this->snapshotRateOrFail($currencyCode, $projectCurrency, $transactionDate, $companyId);
+        $amountProjectCurrency = bcmul($amount, $exchangeRate, 2);
+        $allocationAmount = $currencyCode === $invoiceCurrency
+            ? $amount
+            : $this->convertAmount($amount, $currencyCode, $invoiceCurrency, $transactionDate, $companyId);
+
+        // ensureOpen fail-fast sesudah snapshot, sebelum tulis apa pun.
+        $this->periodLockService->ensureOpen($companyId, $branchId, $projectId, $transactionDateAt);
+
+        $reference = $this->normalizeNullableText($data['reference'] ?? null);
+        $notes = $this->normalizeNullableText($data['notes'] ?? null);
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            function () use ($projectId, $invoiceId, $invoiceCurrency, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $allocationAmount, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                return DB::transaction(function () use ($projectId, $invoiceId, $invoiceCurrency, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $allocationAmount, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                    $lockedProject = $this->lockProject($projectId);
+                    $this->assertWithinStrictScope($actor, $lockedProject);
+                    $this->assertProjectNotClosed($lockedProject);
+                    $this->periodLockService->ensureOpen(
+                        (int) $lockedProject->company_id,
+                        $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        $projectId,
+                        new DateTimeImmutable($transactionDate),
+                    );
+
+                    $lockedInvoice = $this->lockInvoice($invoiceId);
+
+                    if ($lockedInvoice->status !== Invoice::STATUS_APPROVED) {
+                        throw new DomainException('INVOICE_NOT_PAYABLE');
+                    }
+
+                    $netAmount = bcadd((string) $lockedInvoice->net_amount, '0', 2);
+                    $existingReceived = $this->receivedAmountForInvoice($invoiceId);
+
+                    if (bccomp(bcadd($existingReceived, $allocationAmount, 2), $netAmount, 2) > 0) {
+                        throw new DomainException('FINANCE_ALLOCATION_EXCEEDS_REMAINING');
+                    }
+
+                    $transaction = FinancialTransaction::create([
+                        'company_id' => (int) $lockedProject->company_id,
+                        'branch_id' => $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        'project_id' => $projectId,
+                        'direction' => FinancialTransaction::DIRECTION_IN,
+                        'category' => FinancialTransaction::CATEGORY_TERMIN_RECEIPT,
+                        'transaction_date' => $transactionDate,
+                        'amount' => $amount,
+                        'currency_code' => $currencyCode,
+                        'exchange_rate_to_project' => $exchangeRate,
+                        'amount_project_currency' => $amountProjectCurrency,
+                        'allocation_amount' => $allocationAmount,
+                        'allocation_currency_code' => $invoiceCurrency,
+                        'rab_item_id' => null,
+                        'purchase_order_id' => null,
+                        'payable_id' => null,
+                        'invoice_id' => $invoiceId,
+                        'payroll_entry_id' => null,
+                        'contract_id' => null,
+                        'retention_stage' => null,
+                        'counterparty_name' => null,
+                        'reference' => $reference,
+                        'notes' => $notes,
+                        'recorded_by' => $actorId,
+                    ]);
+
+                    // Transisi Paid tergate berkas dalam transaksi
+                    // yang sama: tulisan kas di atas termasuk dalam
+                    // kumulatif yang dibaca transisi; gate belum
+                    // lengkap mengembalikan false tanpa exception
+                    // dan kas tetap ter-commit (ruling P3).
+                    $this->invoiceService->transitionToPaidIfSettled($invoiceId, $actor);
+
+                    return $transaction;
                 });
             },
         );
@@ -226,18 +383,20 @@ class FinancialTransactionService
     }
 
     /**
-     * Mata uang transaksi: kosong mengikuti mata uang proyek;
-     * selain itu uppercase trim non-kosong. Keberadaan di
-     * tabel currencies tidak digerbang (pola
+     * Mata uang transaksi: kosong mengikuti mata uang
+     * default pemanggil (proyek untuk kas manual, invoice
+     * untuk penerimaan termin); selain itu uppercase trim
+     * non-kosong. Keberadaan di tabel currencies tidak
+     * digerbang (pola
      * StockService::requireCurrencyCode); gerbangnya adalah
      * snapshot kurs sesudahnya.
      *
      * @throws ValidationException field currency_code
      */
-    private function resolveCurrencyCode(mixed $value, Project $project): string
+    private function resolveCurrencyCode(mixed $value, string $defaultCurrency): string
     {
         if ($value === null || (is_string($value) && trim($value) === '')) {
-            return strtoupper(trim((string) $project->currency_code));
+            return $defaultCurrency;
         }
 
         if (! is_string($value)) {
@@ -398,6 +557,62 @@ class FinancialTransactionService
         }
 
         return $this->findProject($projectId);
+    }
+
+    private function findInvoiceForReceipt(mixed $value): Invoice
+    {
+        $invoiceId = $this->positiveId($value);
+
+        if ($invoiceId === null) {
+            throw new ModelNotFoundException;
+        }
+
+        // Lookup tanpa global scope konteks ambient; whereNull
+        // menolak invoice terarsip (ModelNotFound).
+        return Invoice::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($invoiceId);
+    }
+
+    /**
+     * Ambil invoice terkunci untuk penulis penerimaan termin
+     * (pola InvoiceService::lockInvoiceForWrite tanpa cek
+     * proyek — proyek sudah dikunci lebih dulu di sini).
+     * Wajib dipanggil di dalam DB::transaction sesudah
+     * lockProject proyek yang sama.
+     */
+    private function lockInvoice(int $invoiceId): Invoice
+    {
+        /** @var Invoice */
+        return Invoice::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->lockForUpdate()
+            ->findOrFail($invoiceId);
+    }
+
+    /**
+     * Kumulatif diterima termin: Σ `allocation_amount` kas
+     * berkategori `termin_receipt` tertaut invoice, bcadd
+     * 2dp (`0.00` bila belum ada; pola
+     * InvoiceService::receivedAmount untuk plafon di sini).
+     */
+    private function receivedAmountForInvoice(int $invoiceId): string
+    {
+        $total = '0.00';
+        $amounts = FinancialTransaction::query()
+            ->withoutGlobalScopes()
+            ->where('invoice_id', $invoiceId)
+            ->where('category', FinancialTransaction::CATEGORY_TERMIN_RECEIPT)
+            ->whereNotNull('allocation_amount')
+            ->pluck('allocation_amount');
+
+        foreach ($amounts as $amount) {
+            $total = bcadd($total, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        return bcadd($total, '0', 2);
     }
 
     private function findProject(int $projectId): Project
