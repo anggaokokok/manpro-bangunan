@@ -3,7 +3,9 @@
 namespace Tests\Feature\Procurement;
 
 use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Models\ProjectHandover;
 use App\Domains\Contract\Services\ProjectService;
+use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Master\Models\Branch;
@@ -302,6 +304,24 @@ class TahapEmpatEndToEndTest extends TestCase
         $orders->issue($subPo->id, $site);
 
         // Tutup proyek lewat ProjectService::close (bukan forceFill).
+        // Penutupan Active kini wajib prasyarat final (ruling Task 8):
+        // tanam FHO dengan BA usable + as-built; proyek ini tanpa NCR
+        // Open dan tanpa retensi tertahan, jadi close lolos.
+        $fho = ProjectHandover::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+            'type' => ProjectHandover::TYPE_FHO, 'handover_date' => '2026-05-02', 'recorded_by' => $site->id,
+        ]);
+        DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+            'attachable_type' => ProjectHandover::class, 'attachable_id' => $fho->id,
+            'type' => 'signed_minutes', 'status' => DocumentAttachment::STATUS_SUBMITTED,
+            'uploaded_by' => $site->id,
+        ]);
+        DocumentAttachment::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+            'attachable_type' => Project::class, 'attachable_id' => $project->id,
+            'type' => 'other', 'meta' => ['kind' => 'as_built'], 'uploaded_by' => $site->id,
+        ]);
         app(ProjectService::class)->close($project->id, $site);
         $this->assertSame(Project::STATUS_CLOSED, $project->fresh()->status);
 

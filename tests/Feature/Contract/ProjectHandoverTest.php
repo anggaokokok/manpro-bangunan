@@ -7,6 +7,7 @@ use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Contract\Models\ProjectHandover;
 use App\Domains\Contract\Services\ProjectHandoverService;
+use App\Domains\Contract\Services\ProjectService;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Field\Models\OpnamePeriod;
@@ -299,6 +300,105 @@ class ProjectHandoverTest extends TestCase
         // BA usable kini ada; gerbang berikutnya (as-built) yang menolak.
         $this->assertDomainCode(fn () => $service->finalClose((int) $project->id, $actor), 'HANDOVER_AS_BUILT_REQUIRED');
         $this->assertSame(Project::STATUS_ACTIVE, $project->fresh()->status);
+    }
+
+    public function test_generic_close_active_without_fho_or_usable_minutes_rejected_and_draft_close_allowed(): void
+    {
+        // Ruling Task 8: transisi Active->Closed hanya lewat prasyarat
+        // final; aksi generik close (ProjectService::close) untuk
+        // proyek Active wajib menolak tanpa FHO / tanpa BA usable,
+        // dan update status Active->Closed tidak menjadi bypass.
+        // Draft->Closed tetap sederhana.
+        Storage::fake('s3');
+        [$company, $branch, $project, $actor] = $this->scenario();
+        $projects = app(ProjectService::class);
+
+        $this->assertDomainCode(
+            fn () => $projects->close((int) $project->id, $actor),
+            'HANDOVER_FHO_REQUIRED',
+        );
+        $this->assertSame(Project::STATUS_ACTIVE, $project->fresh()->status);
+
+        $this->assertDomainCode(
+            fn () => $projects->update((int) $project->id, ['status' => Project::STATUS_CLOSED], $actor),
+            'HANDOVER_FHO_REQUIRED',
+        );
+        $this->assertSame(Project::STATUS_ACTIVE, $project->fresh()->status);
+
+        // FHO tercatat tetapi berita acaranya belum gate-usable.
+        $withFhoOnly = Project::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'code' => 'PRJ-FHOONLY',
+            'currency_code' => 'IDR', 'status' => Project::STATUS_ACTIVE,
+        ]);
+        ProjectHandover::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $withFhoOnly->id,
+            'type' => ProjectHandover::TYPE_FHO, 'handover_date' => '2026-05-02', 'recorded_by' => $actor->id,
+        ]);
+        $this->assertDomainCode(
+            fn () => $projects->close((int) $withFhoOnly->id, $actor),
+            'HANDOVER_MINUTES_REQUIRED',
+        );
+        $this->assertSame(Project::STATUS_ACTIVE, $withFhoOnly->fresh()->status);
+
+        $draft = Project::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'code' => 'PRJ-DRAFTCL',
+            'currency_code' => 'IDR', 'status' => Project::STATUS_DRAFT,
+        ]);
+        $closed = $projects->close((int) $draft->id, $actor);
+        $this->assertSame(Project::STATUS_CLOSED, $closed->status);
+        $this->assertSame(Project::STATUS_CLOSED, $draft->fresh()->status);
+    }
+
+    public function test_generic_close_active_with_fho_blocked_by_open_ncr_missing_asbuilt_and_retention_then_succeeds(): void
+    {
+        Storage::fake('s3');
+        [$company, $branch, $project, $actor] = $this->scenario();
+        $handover = app(ProjectHandoverService::class);
+        $projects = app(ProjectService::class);
+
+        $contract = Contract::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+            'value' => '100000000.00', 'currency_code' => 'IDR', 'retention_percent' => '5.00',
+            'retention_release_schedule' => [
+                ['stage' => 'PHO', 'percent' => '2.00', 'conditions' => []],
+                ['stage' => 'FHO', 'percent' => '3.00', 'conditions' => []],
+            ],
+        ]);
+        $this->invoice($company, $branch, $project, $contract, '500000.00');
+
+        $handover->recordPho((int) $project->id, '2026-05-01', $this->file('ba-pho.pdf'), $actor);
+        $handover->recordFho((int) $project->id, '2026-05-02', $this->file('ba-fho.pdf'), $actor);
+
+        $this->assertDomainCode(
+            fn () => $projects->close((int) $project->id, $actor),
+            'HANDOVER_AS_BUILT_REQUIRED',
+        );
+
+        $ncr = $this->openNcr($company, $branch, $project, $actor);
+        $this->assertDomainCode(
+            fn () => $projects->close((int) $project->id, $actor),
+            'HANDOVER_OPEN_NCR',
+        );
+        $this->assertSame(Project::STATUS_ACTIVE, $project->fresh()->status);
+
+        $ncr->forceFill(['status' => NonConformance::STATUS_CLOSED])->saveQuietly();
+        $handover->attachAsBuilt((int) $project->id, $this->file('as-built.pdf'), 'Gambar akhir', $actor);
+
+        $this->assertDomainCode(
+            fn () => $projects->close((int) $project->id, $actor),
+            'HANDOVER_RETENTION_OUTSTANDING',
+        );
+        $this->assertSame(Project::STATUS_ACTIVE, $project->fresh()->status);
+
+        app(FinancialTransactionService::class)->releaseRetention([
+            'project_id' => (int) $project->id, 'contract_id' => (int) $contract->id,
+            'transaction_date' => '2026-05-10', 'amount' => '500000.00', 'retention_stage' => 'FHO',
+        ], $actor);
+
+        // Seluruh prasyarat terpenuhi: close generik kini lolos (jalur
+        // yang sama dengan finalClose sesudah gerbangnya).
+        $closed = $projects->close((int) $project->id, $actor);
+        $this->assertSame(Project::STATUS_CLOSED, $closed->status);
     }
 
     public function test_tutup_final_action_hidden_without_fho_and_generic_close_gating(): void

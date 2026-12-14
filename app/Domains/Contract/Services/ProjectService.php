@@ -3,6 +3,10 @@
 namespace App\Domains\Contract\Services;
 
 use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Models\ProjectHandover;
+use App\Domains\Documents\Models\DocumentAttachment;
+use App\Domains\Finance\Models\FinancialTransaction;
+use App\Domains\Finance\Models\Invoice;
 use App\Domains\Master\Models\Client;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Currency\Models\Currency;
@@ -10,6 +14,7 @@ use App\Domains\Platform\Currency\Services\CurrencyService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Quality\Models\NonConformance;
 use DateTimeInterface;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -209,8 +214,25 @@ class ProjectService
     }
 
     /**
+     * Tutup proyek. Draft->Closed sederhana; Active->Closed HANYA
+     * lewat prasyarat final yang sama dengan
+     * `ProjectHandoverService::finalClose` (ruling Task 8 Tahap 8):
+     * FHO tercatat, BA FHO gate-usable, NCR Open proyek = 0, as-built
+     * ada, dan sisa retensi tertahan tepat `'0.00'`. Aksi generik
+     * close dengan demikian tidak dapat menjadi bypass tutup final;
+     * `finalClose` tetap memeriksa prasyarat yang sama di dalam
+     * transaksinya sebelum mendelegasikan ke method ini (pemeriksaan
+     * ulang di sini bergabung ke transaksi yang sama dan lolos).
+     *
+     * Cek prasyarat diduplikasi minimal di service ini mengikuti pola
+     * `ProjectHandoverService` persis (kode DomainException dan
+     * urutan gerbang yang sama) karena service itu bergantung pada
+     * `ProjectService` di konstruktornya — menyuntikkannya ke sini
+     * akan membentuk siklus konstruktor.
+     *
      * @throws AuthorizationException Bila aktor di luar scope strict proyek
      * @throws DomainException PROJECT_STATUS_INVALID_TRANSITION Bila status bukan Draft/Active
+     * @throws DomainException HANDOVER_FHO_REQUIRED | HANDOVER_MINUTES_REQUIRED | HANDOVER_OPEN_NCR | HANDOVER_AS_BUILT_REQUIRED | HANDOVER_RETENTION_OUTSTANDING Bila proyek Active belum memenuhi prasyarat final
      */
     public function close(int $projectId, User $actor): Project
     {
@@ -222,7 +244,120 @@ class ProjectService
             throw new DomainException('PROJECT_STATUS_INVALID_TRANSITION');
         }
 
+        if ($project->status === Project::STATUS_ACTIVE) {
+            $this->assertFinalClosePrerequisites($projectId);
+        }
+
         return $this->transition($project, Project::STATUS_CLOSED, $actor);
+    }
+
+    /**
+     * Prasyarat final penutupan proyek Active, urutan dan kode yang
+     * sama dengan `ProjectHandoverService::finalClose`.
+     *
+     * @throws DomainException HANDOVER_FHO_REQUIRED | HANDOVER_MINUTES_REQUIRED | HANDOVER_OPEN_NCR | HANDOVER_AS_BUILT_REQUIRED | HANDOVER_RETENTION_OUTSTANDING
+     */
+    private function assertFinalClosePrerequisites(int $projectId): void
+    {
+        $fho = ProjectHandover::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('project_id', $projectId)
+            ->where('type', ProjectHandover::TYPE_FHO)
+            ->first();
+
+        if ($fho === null) {
+            throw new DomainException('HANDOVER_FHO_REQUIRED');
+        }
+
+        if (! $this->hasUsableFhoMinutes((int) $fho->id)) {
+            throw new DomainException('HANDOVER_MINUTES_REQUIRED');
+        }
+
+        $hasOpenNcr = NonConformance::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('project_id', $projectId)
+            ->where('status', NonConformance::STATUS_OPEN)
+            ->exists();
+
+        if ($hasOpenNcr) {
+            throw new DomainException('HANDOVER_OPEN_NCR');
+        }
+
+        if (! $this->hasAsBuilt($projectId)) {
+            throw new DomainException('HANDOVER_AS_BUILT_REQUIRED');
+        }
+
+        if ($this->retentionOutstanding($projectId) !== '0.00') {
+            throw new DomainException('HANDOVER_RETENTION_OUTSTANDING');
+        }
+    }
+
+    /**
+     * BA FHO gate-usable: attachment `signed_minutes` pada handover
+     * berstatus Submitted/Approved (`DocumentAttachment::GATE_STATUSES`,
+     * definisi `usableForGate` yang sama).
+     */
+    private function hasUsableFhoMinutes(int $handoverId): bool
+    {
+        return DocumentAttachment::query()
+            ->withoutGlobalScopes()
+            ->where('attachable_type', ProjectHandover::class)
+            ->where('attachable_id', $handoverId)
+            ->where('type', 'signed_minutes')
+            ->whereIn('status', DocumentAttachment::GATE_STATUSES)
+            ->exists();
+    }
+
+    /**
+     * Ada as-built terkumpul: attachment Project bertipe `other`
+     * dengan `meta.kind = 'as_built'` (status apa pun terhitung).
+     */
+    private function hasAsBuilt(int $projectId): bool
+    {
+        return DocumentAttachment::query()
+            ->withoutGlobalScopes()
+            ->where('attachable_type', Project::class)
+            ->where('attachable_id', $projectId)
+            ->where('type', 'other')
+            ->where('meta->kind', 'as_built')
+            ->exists();
+    }
+
+    /**
+     * Sisa retensi tertahan proyek pada definisi Tahap 7 persis
+     * (mirror `ProjectHandoverService::retentionOutstanding`): held =
+     * Σ `retention_amount` invoice Approved|Paid proyek; released =
+     * Σ `amount_project_currency` transaksi `retention_release`
+     * proyek; sisa = bcsub(held, released, 2) (tidak pernah di-clamp).
+     */
+    private function retentionOutstanding(int $projectId): string
+    {
+        $held = '0.00';
+        $heldAmounts = Invoice::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('project_id', $projectId)
+            ->whereIn('status', [Invoice::STATUS_APPROVED, Invoice::STATUS_PAID])
+            ->pluck('retention_amount');
+
+        foreach ($heldAmounts as $amount) {
+            $held = bcadd($held, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        $released = '0.00';
+        $releasedAmounts = FinancialTransaction::query()
+            ->withoutGlobalScopes()
+            ->where('project_id', $projectId)
+            ->where('category', FinancialTransaction::CATEGORY_RETENTION_RELEASE)
+            ->pluck('amount_project_currency');
+
+        foreach ($releasedAmounts as $amount) {
+            $released = bcadd($released, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        return bcsub(bcadd($held, '0', 2), bcadd($released, '0', 2), 2);
     }
 
     private function transition(Project $project, string $status, User $actor): Project
@@ -329,6 +464,14 @@ class ProjectService
                 (string) $attributes['status'],
                 (string) $project->status,
             );
+
+            // Active->Closed lewat update tunduk pada prasyarat final
+            // yang sama dengan close() (ruling Task 8): tidak ada
+            // jalur status kedua yang melewati tutup final.
+            if ($attributes['status'] === Project::STATUS_CLOSED
+                && (string) $project->status === Project::STATUS_ACTIVE) {
+                $this->assertFinalClosePrerequisites((int) $project->id);
+            }
         }
 
         return $attributes;

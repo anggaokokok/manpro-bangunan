@@ -333,7 +333,10 @@ class ProjectResource extends Resource
                         // proyek Active yang sudah ber-FHO; proyek
                         // Active tanpa FHO ditutup lewat tutup_final
                         // sesudah seluruh prasyarat penutupan lolos.
-                        // Perilaku service close() tidak berubah.
+                        // ProjectService::close untuk proyek Active
+                        // juga menegakkan prasyarat final yang sama
+                        // (ruling Task 8), jadi visibilitas ini bukan
+                        // satu-satunya gerbang.
                         return ($record->status === Project::STATUS_DRAFT
                             || ($record->status === Project::STATUS_ACTIVE
                                 && static::hasHandoverType($record, ProjectHandover::TYPE_FHO)))
