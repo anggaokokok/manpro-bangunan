@@ -251,6 +251,14 @@ class PermissionCatalog
             'quality.lab-tests.view',
             'quality.lab-tests.create',
             'quality.lab-tests.update',
+            // NCR (Task 3 Tahap 6): view (list/view), create (halaman
+            // create lewat service), update (aksi `close`). `delete`
+            // sengaja TIDAK di-seed: tidak ada permukaan hapus NCR.
+            // NCR dicatat manual QC — bukan dibuat otomatis dari hasil
+            // Rejected/Fail, tanpa permission approval baru.
+            'quality.non-conformances.view',
+            'quality.non-conformances.create',
+            'quality.non-conformances.update',
         ];
     }
 }

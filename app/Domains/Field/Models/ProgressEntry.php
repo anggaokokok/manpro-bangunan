@@ -11,6 +11,7 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Support\HasAuditLog;
 use App\Domains\Platform\Support\HasCompanyBranch;
 use App\Domains\Quality\Models\LabTest;
+use App\Domains\Quality\Models\NonConformance;
 use App\Domains\Quality\Models\QualityInspection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -238,5 +239,19 @@ class ProgressEntry extends Model
     public function labTests(): HasMany
     {
         return $this->hasMany(LabTest::class, 'progress_entry_id');
+    }
+
+    /**
+     * NCR yang spesifik untuk entry ini (Task 3 Tahap 6, FK
+     * `progress_entry_id`); NCR umum tanpa entry spesifik tidak muncul
+     * di relasi ini — definisi covering gate-nya hidup di
+     * NonConformanceService::hasOpenForEntry (ruling C-1: blokir tanpa
+     * syarat flag RabItem).
+     *
+     * @return HasMany<NonConformance, $this>
+     */
+    public function nonConformances(): HasMany
+    {
+        return $this->hasMany(NonConformance::class, 'progress_entry_id');
     }
 }

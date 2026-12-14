@@ -11,6 +11,7 @@ use App\Domains\Master\Models\WorkItem;
 use App\Domains\Platform\Audit\Support\HasAuditLog;
 use App\Domains\Platform\Support\HasCompanyBranch;
 use App\Domains\Quality\Models\LabTest;
+use App\Domains\Quality\Models\NonConformance;
 use App\Domains\Quality\Models\QualityInspection;
 use App\Domains\Quality\Models\QualityPlan;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -190,6 +191,20 @@ class RabItem extends Model
     public function labTests(): HasMany
     {
         return $this->hasMany(LabTest::class);
+    }
+
+    /**
+     * NCR manual QC atas item ini (Task 3 Tahap 6), termasuk yang
+     * spesifik untuk satu ProgressEntry dan yang umum. NCR Open
+     * memblokir entry tertaut tanpa syarat flag (ruling C-1);
+     * definisi covering-nya hidup di
+     * NonConformanceService::hasOpenForEntry.
+     *
+     * @return HasMany<NonConformance, $this>
+     */
+    public function nonConformances(): HasMany
+    {
+        return $this->hasMany(NonConformance::class);
     }
 
     /**

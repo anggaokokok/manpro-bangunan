@@ -54,6 +54,7 @@ use App\Domains\Procurement\Filament\Resources\PurchaseRequestResource;
 use App\Domains\Procurement\Filament\Resources\StockMovementResource;
 use App\Domains\Procurement\Filament\Resources\StockOpnameResource;
 use App\Domains\Quality\Filament\Resources\LabTestResource;
+use App\Domains\Quality\Filament\Resources\NonConformanceResource;
 use App\Domains\Quality\Filament\Resources\QualityInspectionResource;
 use App\Domains\Quality\Filament\Resources\QualityPlanResource;
 use Filament\Http\Middleware\Authenticate;
@@ -139,6 +140,7 @@ class AdminPanelProvider extends PanelProvider
                 QualityPlanResource::class,
                 QualityInspectionResource::class,
                 LabTestResource::class,
+                NonConformanceResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
