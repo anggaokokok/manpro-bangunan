@@ -3,6 +3,7 @@
 namespace App\Domains\Procurement\Services;
 
 use App\Domains\Contract\Models\Project;
+use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Services\AuditLogger;
 use App\Domains\Platform\Periods\Services\PeriodLockService;
@@ -232,12 +233,18 @@ class PayableService
     }
 
     /**
-     * Total hutang Open pada satu proyek per mata uang: jumlah
-     * bcadd 2dp atas `computedAmount()` seluruh Payable berstatus
-     * Open milik proyek, terfilter pihak bila diberikan (tepat
-     * satu filter pihak boleh terisi). Baca murni tanpa scope
-     * aktor — histori proyek Closed tetap dapat dibaca. Key
-     * hasil terurut currency_code.
+     * Sisa hutang pada satu proyek per mata uang payable:
+     * jumlah bcadd 2dp atas sisa (`computedAmount()` dikurangi
+     * Σ `allocation_amount` kas `payable_payment` tertaut,
+     * bcsub 2dp) seluruh Payable berstatus Open|PartiallyPaid
+     * milik proyek, terfilter pihak bila diberikan (tepat satu
+     * filter pihak boleh terisi). Payable Paid menyumbang nol
+     * dan dikeluarkan (statusnya); sisa tidak pernah negatif
+     * karena plafon pembayaran Task 5. Sebelum ada pembayaran,
+     * sisa sama dengan nominal penuh (perilaku Tahap 4 utuh).
+     * Baca murni tanpa scope aktor — histori proyek Closed tetap
+     * dapat dibaca; tanpa pemeriksaan Closed. Key hasil
+     * terurut currency_code.
      *
      * @return array<string, string> mis. ['IDR' => '6000000.00']
      *
@@ -252,7 +259,7 @@ class PayableService
         $query = Payable::query()
             ->withoutGlobalScopes()
             ->where('project_id', $projectId)
-            ->where('status', Payable::STATUS_OPEN);
+            ->whereIn('status', [Payable::STATUS_OPEN, Payable::STATUS_PARTIALLY_PAID]);
 
         if ($supplierId !== null) {
             $query->where('supplier_id', $supplierId);
@@ -265,8 +272,18 @@ class PayableService
         $totals = [];
 
         foreach ($query->get() as $payable) {
+            $remaining = bcsub(
+                bcadd($payable->computedAmount(), '0', 2),
+                $this->paidAmountForPayable((int) $payable->id),
+                2,
+            );
+
+            if (bccomp($remaining, '0', 2) <= 0) {
+                continue;
+            }
+
             $currency = (string) $payable->currency_code;
-            $totals[$currency] = bcadd($totals[$currency] ?? '0.00', $payable->computedAmount(), 2);
+            $totals[$currency] = bcadd($totals[$currency] ?? '0.00', $remaining, 2);
         }
 
         ksort($totals);
@@ -278,6 +295,28 @@ class PayableService
         }
 
         return $normalized;
+    }
+
+    /**
+     * Kumulatif terbayar satu payable: Σ `allocation_amount`
+     * kas berkategori `payable_payment` tertaut, bcadd 2dp
+     * (`0.00` bila belum ada pembayaran).
+     */
+    private function paidAmountForPayable(int $payableId): string
+    {
+        $total = '0.00';
+        $amounts = FinancialTransaction::query()
+            ->withoutGlobalScopes()
+            ->where('payable_id', $payableId)
+            ->where('category', FinancialTransaction::CATEGORY_PAYABLE_PAYMENT)
+            ->whereNotNull('allocation_amount')
+            ->pluck('allocation_amount');
+
+        foreach ($amounts as $amount) {
+            $total = bcadd($total, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        return bcadd($total, '0', 2);
     }
 
     /**

@@ -21,8 +21,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * sama sesudah stock-in per baris, Task 9) atau sertifikasi jasa
  * subkontraktor (`PayableService::recordSubcontractorCertification()`).
  * Titik hutang BUKAN pembayaran kas: pelunasan adalah domain
- * keuangan Tahap 7, sehingga status baris ini hanya lahir
- * `Open` pada tahap ini dan tidak ada kolom pembayaran.
+ * keuangan Tahap 7, sehingga status baris ini lahir `Open` dan
+ * transisi lunasnya (`PartiallyPaid`/`Paid`, Tahap 7 Task 5)
+ * milik `FinancialTransactionService::payPayable()`; tidak ada
+ * kolom pembayaran tersimpan — kumulatif terbayar adalah
+ * turunan Σ `allocation_amount` kas `payable_payment` tertaut.
  *
  * Snapshot pihak mengikuti PO asal: tepat satu di antara
  * `supplier_id`/`subcontractor_id` terisi sesuai type PO;
@@ -34,10 +37,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * (snapshot kurs PO adalah milik header PO, bukan baris hutang).
  *
  * Sengaja tanpa SoftDeletes dan tanpa jalur update/delete dari
- * UI/service: baris hutang adalah catatan peristiwa keuangan
- * yang immutable pada tahap ini (pembayaran Tahap 7 akan
- * menambah transisi status lewat service keuangan, bukan
- * menghapus baris).
+ * UI: baris hutang adalah catatan peristiwa keuangan; satu-satunya
+ * perubahan sesudah lahir adalah transisi status pembayaran
+ * domain keuangan Tahap 7 lewat servicenya (bukan menghapus
+ * baris, bukan edit UI).
  *
  * Scope mengikuti semantik entitas baru: model sengaja tidak
  * memakai $branchScoped; filter lenient diterapkan pada query
@@ -49,6 +52,10 @@ class Payable extends Model
     use HasAuditLog, HasCompanyBranch, HasFactory;
 
     public const STATUS_OPEN = 'Open';
+
+    public const STATUS_PARTIALLY_PAID = 'PartiallyPaid';
+
+    public const STATUS_PAID = 'Paid';
 
     /**
      * The attributes that are mass assignable.

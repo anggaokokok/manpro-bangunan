@@ -2,27 +2,43 @@
 
 namespace App\Domains\Procurement\Filament\Resources;
 
+use App\Domains\Finance\Services\FinancialTransactionService;
 use App\Domains\Master\Models\User;
 use App\Domains\Procurement\Filament\Resources\Pages\ListPayables;
 use App\Domains\Procurement\Filament\Resources\Pages\ViewPayable;
 use App\Domains\Procurement\Models\Payable;
+use DateTimeInterface;
+use DomainException;
+use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
+use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Validation\ValidationException;
 
 /**
- * Resource hutang: daftar/view saja sebagai proyeksi baca atas
+ * Resource hutang: daftar/view sebagai proyeksi baca atas
  * Payable yang lahir dari transaksi confirm penerimaan
- * supplier dan sertifikasi subkon (PayableService). Nominal
- * adalah turunan `computedAmount()` (tanpa kolom tersimpan);
- * tidak ada halaman create/edit dan tidak ada aksi
- * edit/delete/approve — pelunasan adalah Tahap 7.
+ * supplier dan sertifikasi subkon (PayableService), dengan
+ * aksi bayar `pay` (Task 5) pada tabel daftar dan halaman
+ * view untuk payable Open|PartiallyPaid oleh pemegang
+ * permission `finance.financial-transactions.create` —
+ * memanggil FinancialTransactionService::payPayable yang
+ * memeriksa ulang scope strict/status/periode/plafon.
+ * Nominal adalah turunan `computedAmount()` (tanpa kolom
+ * tersimpan); tidak ada halaman create/edit dan tidak ada
+ * aksi edit/delete/approve generik.
  *
  * Daftar mengikuti semantik baca lenient entitas baru: aktor
  * platform tanpa filter; aktor terikat hanya company-nya, dan
@@ -97,7 +113,8 @@ class PayableResource extends Resource
                     ->label('Status')
                     ->badge()
                     ->color(static fn (string $state): string => match ($state) {
-                        Payable::STATUS_OPEN => 'warning',
+                        Payable::STATUS_OPEN, Payable::STATUS_PARTIALLY_PAID => 'warning',
+                        Payable::STATUS_PAID => 'success',
                         default => 'gray',
                     }),
                 TextEntry::make('quantity')
@@ -175,7 +192,8 @@ class PayableResource extends Resource
                     ->label('Status')
                     ->badge()
                     ->color(static fn (string $state): string => match ($state) {
-                        Payable::STATUS_OPEN => 'warning',
+                        Payable::STATUS_OPEN, Payable::STATUS_PARTIALLY_PAID => 'warning',
+                        Payable::STATUS_PAID => 'success',
                         default => 'gray',
                     }),
             ])
@@ -184,10 +202,153 @@ class PayableResource extends Resource
             ])
             ->actions([
                 ViewAction::make(),
+                Action::make('pay')
+                    ->label('Bayar hutang')
+                    ->color('success')
+                    ->form(static::payFormComponents())
+                    ->visible(static fn (Payable $record): bool => PayableResource::canPay($record))
+                    ->action(static function (Payable $record, array $data): void {
+                        PayableResource::runPay($record, $data);
+                    }),
             ])
             ->bulkActions([
                 //
             ]);
+    }
+
+    /**
+     * Komponen form aksi bayar (dipakai aksi tabel `pay` dan
+     * aksi header halaman view): tanggal, nominal, mata uang
+     * opsional (kosong = mata uang payable), referensi, catatan.
+     *
+     * @return list<DatePicker|TextInput|Textarea>
+     */
+    public static function payFormComponents(): array
+    {
+        return [
+            DatePicker::make('transaction_date')
+                ->label('Tanggal pembayaran')
+                ->required()
+                ->helperText('Format Y-m-d.'),
+            TextInput::make('amount')
+                ->label('Nominal pembayaran')
+                ->required()
+                ->helperText('Angka desimal > 0 maksimal 2 digit desimal, dalam mata uang pembayaran.'),
+            TextInput::make('currency_code')
+                ->label('Mata uang pembayaran')
+                ->nullable()
+                ->maxLength(255)
+                ->helperText('Kosong mengikuti mata uang hutang.'),
+            TextInput::make('reference')
+                ->label('Referensi transfer')
+                ->nullable()
+                ->maxLength(255),
+            Textarea::make('notes')
+                ->label('Catatan')
+                ->nullable()
+                ->columnSpanFull(),
+        ];
+    }
+
+    /**
+     * Gerbang tampil aksi bayar: payable Open|PartiallyPaid
+     * dan aktor memegang permission buat transaksi kas;
+     * service memeriksa ulang scope strict/status/periode/
+     * plafon sebelum tulis (pola aksi terima termin Task 4).
+     */
+    public static function canPay(Payable $record): bool
+    {
+        $user = auth()->user();
+
+        return $user instanceof User
+            && in_array($record->status, [Payable::STATUS_OPEN, Payable::STATUS_PARTIALLY_PAID], true)
+            && $user->can('finance.financial-transactions.create');
+    }
+
+    /**
+     * Jalankan aksi bayar tabel/view dan laporkan hasilnya
+     * sebagai notifikasi (pola InvoiceResource::receivePayment).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function runPay(Payable $record, array $data): void
+    {
+        $actor = auth()->user();
+
+        // Gerbang aksi bayar: permission buat transaksi kas;
+        // service memeriksa ulang scope/Closed/status/periode/
+        // plafon sebelum tulis kas dan transisi status.
+        if (! $actor instanceof User || ! static::canPay($record)) {
+            abort(403);
+        }
+
+        try {
+            app(FinancialTransactionService::class)->payPayable([
+                'payable_id' => (int) $record->getKey(),
+                'transaction_date' => static::normalizeFormDate($data['transaction_date'] ?? null),
+                'amount' => $data['amount'] ?? null,
+                'currency_code' => $data['currency_code'] ?? null,
+                'reference' => $data['reference'] ?? null,
+                'notes' => $data['notes'] ?? null,
+            ], $actor);
+
+            Notification::make()
+                ->title('Pembayaran hutang berhasil dicatat.')
+                ->success()
+                ->send();
+        } catch (AuthorizationException) {
+            abort(403);
+        } catch (ValidationException) {
+            Notification::make()
+                ->title('Data pembayaran hutang tidak valid.')
+                ->danger()
+                ->send();
+        } catch (DomainException $e) {
+            Notification::make()
+                ->title(static::domainExceptionTitle($e))
+                ->danger()
+                ->send();
+        } catch (ModelNotFoundException) {
+            Notification::make()
+                ->title('Hutang tidak ditemukan.')
+                ->danger()
+                ->send();
+        }
+    }
+
+    /**
+     * Judul notifikasi aksi bayar untuk kode exception domain
+     * service kas (pola InvoiceResource::domainExceptionTitle).
+     */
+    public static function domainExceptionTitle(DomainException $e): string
+    {
+        return match ($e->getMessage()) {
+            'PROJECT_CLOSED' => 'Proyek sudah Closed; hutang tidak dapat dibayar.',
+            'PAYABLE_ALREADY_PAID' => 'Hutang sudah lunas.',
+            'FINANCE_ALLOCATION_EXCEEDS_REMAINING' => 'Nominal pembayaran melampaui sisa hutang.',
+            'EXCHANGE_RATE_NOT_FOUND' => 'Kurs mata uang pembayaran terhadap mata uang proyek tidak ditemukan.',
+            'PERIOD_CLOSED' => 'Periode tanggal pembayaran sudah Closed.',
+            'PERIOD_NOT_DEFINED' => 'Periode tanggal pembayaran belum terdefinisi.',
+            default => 'Data pembayaran hutang tidak valid.',
+        };
+    }
+
+    /**
+     * Normalisasi nilai tanggal form (DatePicker dapat
+     * menyajikan string Y-m-d maupun instance DateTime)
+     * menjadi string Y-m-d untuk service; kosong menjadi null.
+     */
+    public static function normalizeFormDate(mixed $value): ?string
+    {
+        if ($value instanceof DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return trim((string) $value);
     }
 
     public static function canCreate(): bool
@@ -214,7 +375,9 @@ class PayableResource extends Resource
 
     public static function canUpdate(Model $record): bool
     {
-        // Hutang tidak diubah dari UI pada tahap ini.
+        // Hutang tidak diedit lewat form UI; transisi status
+        // pembayaran berjalan lewat aksi bayar ke service kas,
+        // bukan ability update record ini.
         return false;
     }
 
