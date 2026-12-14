@@ -52,8 +52,10 @@ use App\Domains\Field\Policies\OpnamePeriodPolicy;
 use App\Domains\Field\Policies\ProgressEntryPolicy;
 use App\Domains\HSE\Models\Incident;
 use App\Domains\HSE\Models\SafetyInspection;
+use App\Domains\HSE\Models\ToolboxMeeting;
 use App\Domains\HSE\Policies\IncidentPolicy;
 use App\Domains\HSE\Policies\SafetyInspectionPolicy;
+use App\Domains\HSE\Policies\ToolboxMeetingPolicy;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Role;
@@ -178,6 +180,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(NonConformance::class, NonConformancePolicy::class);
         Gate::policy(SafetyInspection::class, SafetyInspectionPolicy::class);
         Gate::policy(Incident::class, IncidentPolicy::class);
+        Gate::policy(ToolboxMeeting::class, ToolboxMeetingPolicy::class);
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),

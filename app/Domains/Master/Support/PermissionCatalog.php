@@ -269,6 +269,14 @@ class PermissionCatalog
             'hse.incidents.view',
             'hse.incidents.create',
             'hse.incidents.update',
+            // Toolbox meeting (Task 6 Tahap 6): view (list/view),
+            // create (halaman create lewat service). `update`
+            // sengaja TIDAK di-seed: tidak ada permukaan edit/aksi
+            // lifecycle (record fakta selesai saat dibuat).
+            // `delete` juga tidak di-seed: tidak ada permukaan
+            // hapus record K3.
+            'hse.toolbox-meetings.view',
+            'hse.toolbox-meetings.create',
         ];
     }
 }
