@@ -165,4 +165,15 @@ class Project extends Model
     {
         return $this->hasMany(Invoice::class)->orderBy('id');
     }
+
+    /**
+     * Catatan serah terima proyek (Task 7 Tahap 8): maksimal satu
+     * PHO dan satu FHO per proyek (unique `(project_id, type)`).
+     *
+     * @return HasMany<ProjectHandover, $this>
+     */
+    public function handovers(): HasMany
+    {
+        return $this->hasMany(ProjectHandover::class);
+    }
 }

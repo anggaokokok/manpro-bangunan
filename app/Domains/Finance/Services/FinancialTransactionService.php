@@ -4,6 +4,7 @@ namespace App\Domains\Finance\Services;
 
 use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Services\ProjectHandoverService;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\FieldHR\Models\PayrollEntry;
 use App\Domains\Finance\Models\FinancialTransaction;
@@ -72,6 +73,7 @@ class FinancialTransactionService
         private readonly CompanyContext $companyContext,
         private readonly InvoiceService $invoiceService,
         private readonly AuditLogger $auditLogger,
+        private readonly ProjectHandoverService $projectHandoverService,
     ) {}
 
     /**
@@ -674,16 +676,22 @@ class FinancialTransactionService
      * `$data` diabaikan; service menurunkan
      * category=`retention_release`, direction=`out`,
      * contract_id, dan memaksa null pada field-field itu.
-     * Amount pelepasan adalah nominal payload tervalidasi
-     * (brief Task 7 mengunci plafon total, bukan hitungan
-     * persen tahap): `amount_project_currency` hasil konversi
-     * snapshot kurs wajib <= `bcsub(held, released_before, 2)`.
-     * Persen `retention_release_schedule` kontrak TIDAK
-     * dipakai menghitung amount dan TIDAK menjadi plafon
-     * per-tahap; jadwal hanya mengunci nama tahap yang sah
-     * bila terisi. Ini perbuatan keuangan saja — tidak ada
-     * workflow PHO/FHO, checklist syarat, transisi status
-     * invoice/kontrak/proyek pada tahap ini (keputusan plan).
+     * Amount pelepasan adalah nominal payload tervalidasi:
+     * `amount_project_currency` hasil konversi snapshot kurs
+     * wajib <= `bcsub(held, released_before, 2)` (plafon total
+     * tertahan tetap gerbang pertama). Sejak Task 7 Tahap 8,
+     * bila jadwal kontrak terisi dan tahap pelepasan ditemukan
+     * pada jadwal, berlaku pula cap persen tahap
+     * `percent × Contract::currentValue()` untuk pelepasan
+     * BARU saja (grandfather: baris historis tidak pernah
+     * dihitung ulang/ditolak retroaktif — ia hanya terhitung
+     * sebagai konsumsi cap), dan khusus tahap PHO/FHO catatan
+     * serah terima bertipe sama bertanggal <= tanggal
+     * pelepasan wajib ada, plus BA gate-usable bila conditions
+     * tahap tidak kosong; persen jadwal tidak valid numerik /
+     * negatif / > 100 fail-closed sebagai cap 0. Jadwal
+     * kosong/null atau stage null mempertahankan perilaku
+     * Tahap 7 utuh (stage bebas, plafon total saja).
      *
      * Urutan pola Task 1/5/6: proyek dan kontrak dimuat tanpa
      * trashed (`ModelNotFoundException`), scope strict aktor
@@ -705,8 +713,10 @@ class FinancialTransactionService
      * `amount_project_currency` baru > sisa plafon
      * `bcsub(held, released_before, 2)`
      * (`RETENTION_RELEASE_EXCEEDS_HELD`) sebelum tulis apa
-     * pun, lalu menulis satu baris kas (audit generik
-     * `created` observer adalah satu-satunya audit).
+     * pun, lalu gate tahap Tahap 8 (cap persen tahap, lalu
+     * catatan/BA serah terima untuk PHO/FHO), lalu menulis
+     * satu baris kas (audit generik `created` observer adalah
+     * satu-satunya audit).
      * `held` = Σ `Invoice.retention_amount` invoice proyek
      * berstatus Approved|Paid (bcadd 2dp; Draft/Submitted/
      * Rejected/Cancelled tidak menahan apa pun);
@@ -717,7 +727,7 @@ class FinancialTransactionService
      * @param  array<string, mixed>  $data
      *
      * @throws AuthorizationException Bila aktor di luar scope strict proyek
-     * @throws DomainException PROJECT_CLOSED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | EXCHANGE_RATE_NOT_FOUND | RETENTION_CONTRACT_MISMATCH | RETENTION_RELEASE_STAGE_UNKNOWN | RETENTION_RELEASE_EXCEEDS_HELD
+     * @throws DomainException PROJECT_CLOSED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | EXCHANGE_RATE_NOT_FOUND | RETENTION_CONTRACT_MISMATCH | RETENTION_RELEASE_STAGE_UNKNOWN | RETENTION_RELEASE_EXCEEDS_HELD | RETENTION_RELEASE_STAGE_CAP_EXCEEDED | HANDOVER_NOT_RECORDED | HANDOVER_MINUTES_REQUIRED
      * @throws ModelNotFoundException Bila proyek/kontrak tidak ada atau terarsip
      * @throws ValidationException Bila project_id/transaction_date/amount/currency_code tidak valid
      */
@@ -781,6 +791,16 @@ class FinancialTransactionService
                     if (bccomp($amountProjectCurrency, $remaining, 2) > 0) {
                         throw new DomainException('RETENTION_RELEASE_EXCEEDS_HELD');
                     }
+
+                    // Gate tahap Tahap 8 SESUDAH plafon tertahan
+                    // existing (gerbang pertama), sebelum tulis kas.
+                    $this->assertRetentionStageGate(
+                        $lockedContract,
+                        $projectId,
+                        $retentionStage,
+                        $transactionDate,
+                        $amountProjectCurrency,
+                    );
 
                     return FinancialTransaction::create([
                         'company_id' => (int) $lockedProject->company_id,
@@ -1370,6 +1390,159 @@ class FinancialTransactionService
         }
 
         throw new DomainException('RETENTION_RELEASE_STAGE_UNKNOWN');
+    }
+
+    /**
+     * Gate tahap retensi Tahap 8 untuk pelepasan BARU (Task 7):
+     * dipanggil di dalam transaksi existing SESUDAH plafon tertahan
+     * existing dan SEBELUM tulis baris kas. Berlaku hanya bila
+     * `retention_stage` terisi DAN jadwal kontrak terisi/tidak
+     * kosong DAN entri tahap ditemukan; selain itu perilaku lama
+     * utuh. Urutan: (1) cap `percent × currentValue()` terhadap
+     * jumlah pelepasan tahap yang sama yang sudah tercatat
+     * (historis terhitung sebagai konsumsi, tidak pernah ditolak
+     * retroaktif); (2) khusus tahap persis PHO/FHO, catatan serah
+     * terima bertipe sama bertanggal <= tanggal pelepasan wajib
+     * ada, dan bila conditions tahap terisi BA gate-usable wajib
+     * ada. Catatan serah terima dibaca lewat ProjectHandoverService
+     * pemiliknya.
+     *
+     * @throws DomainException RETENTION_RELEASE_STAGE_CAP_EXCEEDED | HANDOVER_NOT_RECORDED | HANDOVER_MINUTES_REQUIRED
+     */
+    private function assertRetentionStageGate(
+        Contract $contract,
+        int $projectId,
+        ?string $retentionStage,
+        string $transactionDate,
+        string $amountProjectCurrency,
+    ): void {
+        if ($retentionStage === null) {
+            return;
+        }
+
+        $schedule = $contract->retention_release_schedule;
+
+        if (! is_array($schedule) || $schedule === []) {
+            return;
+        }
+
+        $entry = null;
+
+        foreach ($schedule as $item) {
+            if (is_array($item) && trim((string) ($item['stage'] ?? '')) === $retentionStage) {
+                $entry = $item;
+                break;
+            }
+        }
+
+        if ($entry === null) {
+            // Stage-known existing sudah menolak tahap tak dikenal;
+            // tanpa entri tidak ada gate tambahan (defensive).
+            return;
+        }
+
+        $cap = bcmul(
+            $contract->currentValue(),
+            bcdiv($this->resolveSchedulePercent($entry['percent'] ?? null), '100', 6),
+            2,
+        );
+        $stageReleasedBefore = $this->releasedRetentionForProjectStage($projectId, (int) $contract->id, $retentionStage);
+
+        if (bccomp(bcadd($stageReleasedBefore, $amountProjectCurrency, 2), $cap, 2) > 0) {
+            throw new DomainException('RETENTION_RELEASE_STAGE_CAP_EXCEEDED');
+        }
+
+        if ($retentionStage === 'PHO' || $retentionStage === 'FHO') {
+            if (! $this->projectHandoverService->hasRecorded($projectId, $retentionStage, new DateTimeImmutable($transactionDate))) {
+                throw new DomainException('HANDOVER_NOT_RECORDED');
+            }
+
+            if ($this->scheduleConditionsRequireMinutes($entry['conditions'] ?? null)
+                && ! $this->projectHandoverService->hasUsableMinutes($projectId, $retentionStage)) {
+                throw new DomainException('HANDOVER_MINUTES_REQUIRED');
+            }
+        }
+    }
+
+    /**
+     * Persen jadwal tidak valid numerik / negatif / > 100 pada data
+     * kontrak lama fail-closed sebagai cap 0 — executor tidak
+     * mengarang normalisasi baru. Bentuk yang diterima hanya
+     * desimal unsigned polos yang dapat dibaca bcmath.
+     */
+    private function resolveSchedulePercent(mixed $value): string
+    {
+        if (is_int($value) || is_float($value)) {
+            $value = (string) $value;
+        }
+
+        if (! is_string($value)) {
+            return '0';
+        }
+
+        $trimmed = trim($value);
+
+        if (preg_match('/^\d+(\.\d+)?$/', $trimmed) !== 1) {
+            return '0';
+        }
+
+        $scale = str_contains($trimmed, '.')
+            ? max(2, strlen(substr($trimmed, (int) strpos($trimmed, '.') + 1)))
+            : 2;
+
+        return bccomp($trimmed, '100', $scale) > 0 ? '0' : $trimmed;
+    }
+
+    /**
+     * Conditions tahap terisi sesudah normalisasi: list dengan
+     * entri teks non-kosong (atau string non-kosong) mensyaratkan
+     * BA gate-usable; list kosong / entri kosong saja tidak.
+     */
+    private function scheduleConditionsRequireMinutes(mixed $conditions): bool
+    {
+        if (is_string($conditions)) {
+            return trim($conditions) !== '';
+        }
+
+        if (! is_array($conditions)) {
+            return false;
+        }
+
+        foreach ($conditions as $condition) {
+            if (is_string($condition) && trim($condition) !== '') {
+                return true;
+            }
+
+            if (! is_string($condition) && $condition !== null && $condition !== '') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Retensi sudah terlepas untuk satu tahap pada satu kontrak:
+     * Σ `amount_project_currency` kas `retention_release`
+     * proyek+kontrak itu dengan `retention_stage` sama persis,
+     * bcadd 2dp. Baris lama hanya dihitung sebagai konsumsi cap.
+     */
+    private function releasedRetentionForProjectStage(int $projectId, int $contractId, string $retentionStage): string
+    {
+        $total = '0.00';
+        $amounts = FinancialTransaction::query()
+            ->withoutGlobalScopes()
+            ->where('project_id', $projectId)
+            ->where('contract_id', $contractId)
+            ->where('category', FinancialTransaction::CATEGORY_RETENTION_RELEASE)
+            ->where('retention_stage', $retentionStage)
+            ->pluck('amount_project_currency');
+
+        foreach ($amounts as $amount) {
+            $total = bcadd($total, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        return bcadd($total, '0', 2);
     }
 
     /**

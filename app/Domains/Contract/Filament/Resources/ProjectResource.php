@@ -6,16 +6,21 @@ use App\Domains\Contract\Filament\Resources\Pages\CreateProject;
 use App\Domains\Contract\Filament\Resources\Pages\EditProject;
 use App\Domains\Contract\Filament\Resources\Pages\ListProjects;
 use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Models\ProjectHandover;
+use App\Domains\Contract\Services\ProjectHandoverService;
 use App\Domains\Contract\Services\ProjectService;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Currency\Services\CurrencyService;
 use App\Domains\Platform\Support\CompanyScopedUniqueRule;
+use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
@@ -25,14 +30,21 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 /**
  * Resource proyek: CRUD digerbang permission contract.projects.*
  * lewat ProjectPolicy; pembuatan/pengubahan berjalan lewat
  * ProjectService sebagai satu-satunya pembuat/pengubah (pola
- * CreateDocumentAttachment/CreateMaterial), dan transisi status
- * hanya lewat aksi activate/close yang memanggil service yang sama.
+ * CreateDocumentAttachment/CreateMaterial), transisi status hanya
+ * lewat aksi activate/close yang memanggil service yang sama, dan
+ * serah terima/as-built/tutup final (Task 7 Tahap 8) lewat aksi
+ * catat_pho/catat_fho/unggah_asbuilt/tutup_final yang memanggil
+ * ProjectHandoverService (tutup final tetap lewat
+ * ProjectService::close di dalam service itu).
  *
  * Daftar mengikuti semantik baca lenient entitas baru Tahap 2
  * (pola DocumentAttachmentResource): aktor platform tanpa filter
@@ -317,8 +329,14 @@ class ProjectResource extends Resource
                     ->visible(static function (Project $record): bool {
                         $user = auth()->user();
 
+                        // Tutup generik hanya untuk proyek Draft atau
+                        // proyek Active yang sudah ber-FHO; proyek
+                        // Active tanpa FHO ditutup lewat tutup_final
+                        // sesudah seluruh prasyarat penutupan lolos.
+                        // Perilaku service close() tidak berubah.
                         return ($record->status === Project::STATUS_DRAFT
-                            || $record->status === Project::STATUS_ACTIVE)
+                            || ($record->status === Project::STATUS_ACTIVE
+                                && static::hasHandoverType($record, ProjectHandover::TYPE_FHO)))
                             && $user instanceof User
                             && $user->can('close', $record);
                     })
@@ -333,6 +351,115 @@ class ProjectResource extends Resource
                             static fn (): Project => app(ProjectService::class)
                                 ->close((int) $record->getKey(), $actor),
                             'Proyek berhasil ditutup.',
+                        );
+                    }),
+                Action::make('catat_pho')
+                    ->label('Catat PHO')
+                    ->color('success')
+                    ->form([
+                        DatePicker::make('handover_date')
+                            ->label('Tanggal PHO')
+                            ->required(),
+                        FileUpload::make('file')
+                            ->label('Berita acara serah terima sementara')
+                            ->disk('s3')
+                            ->storeFileNamesIn('file_names')
+                            ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                            ->maxSize(20480)
+                            ->required(),
+                        Textarea::make('notes')
+                            ->label('Catatan')
+                            ->nullable(),
+                    ])
+                    ->visible(static function (Project $record): bool {
+                        $user = auth()->user();
+
+                        return $record->status === Project::STATUS_ACTIVE
+                            && ! static::hasHandoverType($record, ProjectHandover::TYPE_PHO)
+                            && $user instanceof User
+                            && $user->can('update', $record);
+                    })
+                    ->action(static function (Project $record, array $data): void {
+                        static::runRecordHandover(ProjectHandover::TYPE_PHO, $record, $data);
+                    }),
+                Action::make('catat_fho')
+                    ->label('Catat FHO')
+                    ->color('success')
+                    ->form([
+                        DatePicker::make('handover_date')
+                            ->label('Tanggal FHO')
+                            ->required(),
+                        FileUpload::make('file')
+                            ->label('Berita acara serah terima akhir')
+                            ->disk('s3')
+                            ->storeFileNamesIn('file_names')
+                            ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                            ->maxSize(20480)
+                            ->required(),
+                        Textarea::make('notes')
+                            ->label('Catatan')
+                            ->nullable(),
+                    ])
+                    ->visible(static function (Project $record): bool {
+                        $user = auth()->user();
+
+                        return $record->status === Project::STATUS_ACTIVE
+                            && static::hasHandoverType($record, ProjectHandover::TYPE_PHO)
+                            && ! static::hasHandoverType($record, ProjectHandover::TYPE_FHO)
+                            && $user instanceof User
+                            && $user->can('update', $record);
+                    })
+                    ->action(static function (Project $record, array $data): void {
+                        static::runRecordHandover(ProjectHandover::TYPE_FHO, $record, $data);
+                    }),
+                Action::make('unggah_asbuilt')
+                    ->label('Unggah as-built')
+                    ->form([
+                        TextInput::make('title')
+                            ->label('Judul berkas as-built')
+                            ->required()
+                            ->maxLength(255),
+                        FileUpload::make('file')
+                            ->label('Berkas as-built')
+                            ->disk('s3')
+                            ->storeFileNamesIn('file_names')
+                            ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                            ->maxSize(20480)
+                            ->required(),
+                    ])
+                    ->visible(static function (Project $record): bool {
+                        $user = auth()->user();
+
+                        return $record->status === Project::STATUS_ACTIVE
+                            && $user instanceof User
+                            && $user->can('update', $record);
+                    })
+                    ->action(static function (Project $record, array $data): void {
+                        static::runAttachAsBuilt($record, $data);
+                    }),
+                Action::make('tutup_final')
+                    ->label('Tutup final')
+                    ->color('danger')
+                    ->requiresConfirmation()
+                    ->visible(static function (Project $record): bool {
+                        $user = auth()->user();
+
+                        return $record->status === Project::STATUS_ACTIVE
+                            && static::hasHandoverType($record, ProjectHandover::TYPE_FHO)
+                            && $user instanceof User
+                            && $user->can('update', $record);
+                    })
+                    ->action(static function (Project $record): void {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('update', $record)) {
+                            abort(403);
+                        }
+
+                        static::runTransition(
+                            static fn (): Project => app(ProjectHandoverService::class)
+                                ->finalClose((int) $record->getKey(), $actor),
+                            'Proyek berhasil ditutup secara final.',
                         );
                     }),
                 EditAction::make()
@@ -363,6 +490,232 @@ class ProjectResource extends Resource
             'create' => CreateProject::route('/create'),
             'edit' => EditProject::route('/{record}/edit'),
         ];
+    }
+
+    /**
+     * Proyek sudah memiliki catatan serah terima bertipe itu
+     * (tidak terarsip) — dipakai gerbang visible aksi penutupan.
+     */
+    private static function hasHandoverType(Project $record, string $type): bool
+    {
+        return ProjectHandover::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('project_id', (int) $record->getKey())
+            ->where('type', $type)
+            ->exists();
+    }
+
+    /**
+     * Catat PHO/FHO dari aksi tabel: delegasikan ke
+     * ProjectHandoverService; gerbang UI policy diperiksa ulang di
+     * handler. File form aksi dinormalisasi menjadi UploadedFile
+     * pola ViewInvoice (streaming temp, dibersihkan di finally).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private static function runRecordHandover(string $type, Project $record, array $data): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User || ! $actor->can('update', $record)) {
+            abort(403);
+        }
+
+        [$uploadedFile, $localTempPath, $storedTempPath] = static::resolveUploadedFile($data);
+
+        try {
+            $service = app(ProjectHandoverService::class);
+            $date = static::normalizeFormDate($data['handover_date'] ?? null);
+            $notes = isset($data['notes']) && trim((string) $data['notes']) !== ''
+                ? trim((string) $data['notes'])
+                : null;
+
+            if ($type === ProjectHandover::TYPE_PHO) {
+                $service->recordPho((int) $record->getKey(), (string) $date, $uploadedFile, $actor, $notes);
+                $title = 'Serah terima sementara (PHO) berhasil dicatat.';
+            } else {
+                $service->recordFho((int) $record->getKey(), (string) $date, $uploadedFile, $actor, $notes);
+                $title = 'Serah terima akhir (FHO) berhasil dicatat.';
+            }
+
+            Notification::make()
+                ->title($title)
+                ->success()
+                ->send();
+        } catch (AuthorizationException) {
+            abort(403);
+        } catch (ValidationException) {
+            Notification::make()
+                ->title('Data serah terima tidak valid.')
+                ->danger()
+                ->send();
+        } catch (DomainException $e) {
+            Notification::make()
+                ->title($e->getMessage())
+                ->danger()
+                ->send();
+        } catch (ModelNotFoundException) {
+            Notification::make()
+                ->title('Proyek tidak ditemukan.')
+                ->danger()
+                ->send();
+        } finally {
+            static::cleanupResolvedFile($localTempPath, $storedTempPath);
+        }
+    }
+
+    /**
+     * Unggah as-built dari aksi tabel: delegasikan ke
+     * ProjectHandoverService::attachAsBuilt dengan pola file yang
+     * sama seperti runRecordHandover.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private static function runAttachAsBuilt(Project $record, array $data): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User || ! $actor->can('update', $record)) {
+            abort(403);
+        }
+
+        [$uploadedFile, $localTempPath, $storedTempPath] = static::resolveUploadedFile($data);
+
+        try {
+            app(ProjectHandoverService::class)->attachAsBuilt(
+                (int) $record->getKey(),
+                $uploadedFile,
+                (string) ($data['title'] ?? ''),
+                $actor,
+            );
+
+            Notification::make()
+                ->title('Berkas as-built berhasil diunggah.')
+                ->success()
+                ->send();
+        } catch (AuthorizationException) {
+            abort(403);
+        } catch (ValidationException) {
+            Notification::make()
+                ->title('Data as-built tidak valid.')
+                ->danger()
+                ->send();
+        } catch (DomainException $e) {
+            Notification::make()
+                ->title($e->getMessage())
+                ->danger()
+                ->send();
+        } catch (ModelNotFoundException) {
+            Notification::make()
+                ->title('Proyek tidak ditemukan.')
+                ->danger()
+                ->send();
+        } finally {
+            static::cleanupResolvedFile($localTempPath, $storedTempPath);
+        }
+    }
+
+    /**
+     * Normalisasi state FileUpload aksi menjadi UploadedFile
+     * (pola ViewInvoice::resolveUploadedFile): file string pada
+     * disk s3 distreaming ke temp lokal. Pemanggil wajib
+     * membersihkan keduanya lewat cleanupResolvedFile di finally.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{UploadedFile, ?string, ?string}
+     */
+    private static function resolveUploadedFile(array $data): array
+    {
+        $rawFile = $data['file'] ?? null;
+
+        if (is_array($rawFile)) {
+            $rawFile = array_values($rawFile)[0] ?? null;
+        }
+
+        if ($rawFile instanceof UploadedFile) {
+            return [$rawFile, null, null];
+        }
+
+        if (is_string($rawFile) && $rawFile !== '') {
+            $stream = Storage::disk('s3')->readStream($rawFile);
+
+            if ($stream === false) {
+                throw ValidationException::withMessages([
+                    'file' => ['File wajib diunggah.'],
+                ]);
+            }
+
+            $tempPath = tempnam(sys_get_temp_dir(), 'manpro-handover-');
+
+            if ($tempPath === false) {
+                fclose($stream);
+
+                throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+            }
+
+            try {
+                $target = fopen($tempPath, 'wb');
+
+                if ($target === false) {
+                    throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+                }
+
+                try {
+                    if (stream_copy_to_stream($stream, $target) === false) {
+                        throw new DomainException('ATTACHMENT_FILE_STORE_FAILED');
+                    }
+                } finally {
+                    fclose($target);
+                }
+            } catch (\Throwable $e) {
+                fclose($stream);
+                unlink($tempPath);
+
+                throw $e;
+            }
+
+            fclose($stream);
+
+            return [
+                new UploadedFile($tempPath, basename($rawFile), null, 0, true),
+                $tempPath,
+                $rawFile,
+            ];
+        }
+
+        throw ValidationException::withMessages([
+            'file' => ['File wajib diunggah.'],
+        ]);
+    }
+
+    private static function cleanupResolvedFile(?string $localTempPath, ?string $storedTempPath): void
+    {
+        if ($localTempPath !== null && is_file($localTempPath)) {
+            unlink($localTempPath);
+        }
+
+        if ($storedTempPath !== null) {
+            Storage::disk('s3')->delete($storedTempPath);
+        }
+    }
+
+    /**
+     * Normalisasi nilai tanggal form (DatePicker dapat menyajikan
+     * string Y-m-d maupun instance DateTime) menjadi string Y-m-d;
+     * kosong menjadi null (pola ContractResource).
+     */
+    private static function normalizeFormDate(mixed $value): ?string
+    {
+        if ($value instanceof DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return trim((string) $value);
     }
 
     /**

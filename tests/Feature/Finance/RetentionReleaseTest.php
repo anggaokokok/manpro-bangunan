@@ -5,6 +5,7 @@ namespace Tests\Feature\Finance;
 use App\Domains\Contract\Filament\Resources\Pages\ListContracts;
 use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Models\ProjectHandover;
 use App\Domains\Field\Models\OpnamePeriod;
 use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Finance\Models\Invoice;
@@ -465,6 +466,16 @@ class RetentionReleaseTest extends TestCase
         ]);
         $actor = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
         $this->useCompanyContext($actor);
+        // Penyesuaian fixture Tahap 8 (brief Task 7 (a)): seluruh
+        // fixture sukses melepas tahap PHO/FHO — seed catatan serah
+        // terima factory 2026-05-01 (sebelum tanggal transaksi
+        // fixture 2026-05-10+). Tanpa perubahan nominal/plafon.
+        foreach ([ProjectHandover::TYPE_PHO, ProjectHandover::TYPE_FHO] as $type) {
+            ProjectHandover::factory()->create([
+                'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+                'type' => $type, 'handover_date' => '2026-05-01', 'notes' => null, 'recorded_by' => $actor->id,
+            ]);
+        }
         ProjectPeriod::factory()->create([
             'company_id' => $company->id, 'branch_id' => $branch->id,
             'project_id' => $project->id, 'year' => 2026, 'month' => 5,

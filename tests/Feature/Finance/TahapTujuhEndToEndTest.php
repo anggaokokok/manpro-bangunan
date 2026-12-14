@@ -4,6 +4,7 @@ namespace Tests\Feature\Finance;
 
 use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
+use App\Domains\Contract\Models\ProjectHandover;
 use App\Domains\Documents\Services\DocumentAttachmentService;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
@@ -316,7 +317,15 @@ class TahapTujuhEndToEndTest extends TestCase
         $this->assertSame($rowBefore, $budgetService->forRabItem($item, $maker));
 
         // 2) Lepas retensi 500000.00 tahap FHO; 0.01 berikutnya
-        // melampaui tertahan.
+        // melampaui tertahan. Penyesuaian fixture Tahap 8 (brief
+        // Task 7 (b)): seed catatan FHO factory proyek yang sama
+        // sebelum pelepasan tahap FHO (tanggal sebelum pelepasan);
+        // tanpa perubahan nominal/plafon alur.
+        ProjectHandover::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+            'type' => ProjectHandover::TYPE_FHO, 'handover_date' => '2026-05-01',
+            'notes' => null, 'recorded_by' => $maker->id,
+        ]);
         $release = $cashService->releaseRetention([
             'project_id' => (int) $project->id,
             'contract_id' => (int) $contract->id,

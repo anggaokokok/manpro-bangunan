@@ -253,6 +253,23 @@ class NonConformanceService
     }
 
     /**
+     * Bacaan gerbang penutupan proyek (Task 7 Tahap 8): benar bila ada
+     * SATU NCR berstatus `Open` milik proyek itu dan tidak terarsip.
+     * Bacaan murni tanpa parameter aktor (pola hasOpenForEntry):
+     * kueri tanpa global scope, anti-trashed; otorisasi pemanggil
+     * (scope strict terhadap proyek) ada di service penutupan.
+     */
+    public function hasOpenForProject(int $projectId): bool
+    {
+        return NonConformance::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('project_id', $projectId)
+            ->where('status', NonConformance::STATUS_OPEN)
+            ->exists();
+    }
+
+    /**
      * Validasi penuh tanpa menulis apa pun: item efektif -> proyek ->
      * scope strict -> proyek tidak Closed -> entry spesifik -> sumber
      * inspeksi/lab -> field skalar. TIDAK membaca flag RabItem dan
