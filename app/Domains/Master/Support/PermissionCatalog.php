@@ -277,6 +277,16 @@ class PermissionCatalog
             // hapus record K3.
             'hse.toolbox-meetings.view',
             'hse.toolbox-meetings.create',
+            // Attendance (Task 7 Tahap 6): view (list/view),
+            // create (halaman create lewat service), update
+            // (halaman edit lewat service). `delete` sengaja
+            // TIDAK di-seed: tidak ada permukaan hapus
+            // attendance; koreksi lewat update service.
+            // Attendance berdiri sendiri dari manpower
+            // laporan harian (tanpa permission manpower baru).
+            'fieldhr.attendance.view',
+            'fieldhr.attendance.create',
+            'fieldhr.attendance.update',
         ];
     }
 }

@@ -27,6 +27,7 @@ use App\Domains\Field\Filament\Resources\OpnamePeriodResource;
 use App\Domains\Field\Filament\Resources\ProgressEntryResource;
 use App\Domains\HSE\Filament\Resources\IncidentResource;
 use App\Domains\HSE\Filament\Resources\SafetyInspectionResource;
+use App\Domains\FieldHR\Filament\Resources\AttendanceResource;
 use App\Domains\HSE\Filament\Resources\ToolboxMeetingResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
@@ -147,6 +148,7 @@ class AdminPanelProvider extends PanelProvider
                 SafetyInspectionResource::class,
                 IncidentResource::class,
                 ToolboxMeetingResource::class,
+                AttendanceResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
