@@ -2,6 +2,7 @@
 
 namespace App\Domains\Finance\Services;
 
+use App\Domains\Contract\Models\Contract;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\FieldHR\Models\PayrollEntry;
@@ -32,9 +33,8 @@ use Illuminate\Validation\ValidationException;
  * lahir lewat `receiveInvoicePayment()` (Task 4); pembayaran
  * hutang lahir lewat `payPayable()` (Task 5); pembayaran upah
  * lahir lewat `payPayroll()` (Task 6); pelepasan retensi
- * menambah method alokasi pada service yang sama di task
- * pemiliknya (Task 7) dengan helper privat yang lahir di task
- * ini.
+ * lahir lewat `releaseRetention()` (Task 7); helper privat
+ * yang lahir di task ini dipakai ulang method-method itu.
  *
  * Urutan `createManual()` dikunci dua lapis fail-closed:
  * proyek dimuat tanpa global scope (`whereNull('deleted_at')`
@@ -664,6 +664,155 @@ class FinancialTransactionService
     }
 
     /**
+     * Catat pelepasan retensi: kas keluar `retention_release`
+     * level kontrak/proyek terjaga plafon tertahan (Task 7).
+     * `$data`: project_id, contract_id, transaction_date,
+     * amount, currency_code?, retention_stage?, reference?,
+     * notes? — field transfer (`category`/`direction`/
+     * `allocation_*`/`rab_item_id`/`purchase_order_id`/
+     * `payable_id`/`invoice_id`/`payroll_entry_id`) pada
+     * `$data` diabaikan; service menurunkan
+     * category=`retention_release`, direction=`out`,
+     * contract_id, dan memaksa null pada field-field itu.
+     * Amount pelepasan adalah nominal payload tervalidasi
+     * (brief Task 7 mengunci plafon total, bukan hitungan
+     * persen tahap): `amount_project_currency` hasil konversi
+     * snapshot kurs wajib <= `bcsub(held, released_before, 2)`.
+     * Persen `retention_release_schedule` kontrak TIDAK
+     * dipakai menghitung amount dan TIDAK menjadi plafon
+     * per-tahap; jadwal hanya mengunci nama tahap yang sah
+     * bila terisi. Ini perbuatan keuangan saja — tidak ada
+     * workflow PHO/FHO, checklist syarat, transisi status
+     * invoice/kontrak/proyek pada tahap ini (keputusan plan).
+     *
+     * Urutan pola Task 1/5/6: proyek dan kontrak dimuat tanpa
+     * trashed (`ModelNotFoundException`), scope strict aktor
+     * terhadap proyek, proyek tidak Closed (`PROJECT_CLOSED`
+     * — brief Task 7 mengunci Closed menolak pelepasan,
+     * tanpa pengecualian sesudah serah-terima), kontrak wajib
+     * milik proyek (`RETENTION_CONTRACT_MISMATCH`), stage
+     * terisi (trim) wajib sama persis dengan salah satu
+     * `stage` jadwal bila jadwal tidak null/kosong
+     * (`RETENTION_RELEASE_STAGE_UNKNOWN`; jadwal kosong/null
+     * menerima stage bebas sebagai data), tanggal parse
+     * ketat, nominal regex unsigned > 0 maksimal 2dp, mata
+     * uang (kosong = mata uang proyek), snapshot kurs
+     * transaksi ke proyek pada `transaction_date`, lalu
+     * `ensureOpen` fail-fast. Satu `DB::transaction` dalam
+     * `runWith(scope proyek, aktor)` mengunci proyek lalu
+     * kontrak, memeriksa ulang scope/Closed/`ensureOpen`/
+     * kepemilikan kontrak/stage pada angka terkunci, menolak
+     * `amount_project_currency` baru > sisa plafon
+     * `bcsub(held, released_before, 2)`
+     * (`RETENTION_RELEASE_EXCEEDS_HELD`) sebelum tulis apa
+     * pun, lalu menulis satu baris kas (audit generik
+     * `created` observer adalah satu-satunya audit).
+     * `held` = Σ `Invoice.retention_amount` invoice proyek
+     * berstatus Approved|Paid (bcadd 2dp; Draft/Submitted/
+     * Rejected/Cancelled tidak menahan apa pun);
+     * `released_before` = Σ `amount_project_currency`
+     * transaksi `retention_release` proyek itu. Return
+     * transaksi kas yang ditulis.
+     *
+     * @param  array<string, mixed>  $data
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek
+     * @throws DomainException PROJECT_CLOSED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | EXCHANGE_RATE_NOT_FOUND | RETENTION_CONTRACT_MISMATCH | RETENTION_RELEASE_STAGE_UNKNOWN | RETENTION_RELEASE_EXCEEDS_HELD
+     * @throws ModelNotFoundException Bila proyek/kontrak tidak ada atau terarsip
+     * @throws ValidationException Bila project_id/transaction_date/amount/currency_code tidak valid
+     */
+    public function releaseRetention(array $data, User $actor): FinancialTransaction
+    {
+        $project = $this->findProjectForWrite($data['project_id'] ?? null);
+        $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
+
+        $contract = $this->findContractForRelease($data['contract_id'] ?? null);
+        $this->assertContractBelongsToProject($contract, (int) $project->id);
+
+        $retentionStage = $this->normalizeNullableText($data['retention_stage'] ?? null);
+        $this->assertRetentionStageKnown($retentionStage, $contract->retention_release_schedule);
+
+        $transactionDate = $this->parseDate($data['transaction_date'] ?? null, 'transaction_date');
+
+        $companyId = (int) $project->company_id;
+        $branchId = $project->branch_id !== null ? (int) $project->branch_id : null;
+        $projectId = (int) $project->id;
+        $contractId = (int) $contract->id;
+        $actorId = (int) $actor->getAuthIdentifier();
+        $transactionDateAt = new DateTimeImmutable($transactionDate);
+
+        $amount = $this->normalizeAmount($data['amount'] ?? null);
+        $projectCurrency = strtoupper(trim((string) $project->currency_code));
+        $currencyCode = $this->resolveCurrencyCode($data['currency_code'] ?? null, $projectCurrency);
+        $exchangeRate = $this->snapshotRateOrFail($currencyCode, $projectCurrency, $transactionDate, $companyId);
+        $amountProjectCurrency = bcmul($amount, $exchangeRate, 2);
+
+        // ensureOpen fail-fast sesudah snapshot, sebelum tulis apa pun.
+        $this->periodLockService->ensureOpen($companyId, $branchId, $projectId, $transactionDateAt);
+
+        $reference = $this->normalizeNullableText($data['reference'] ?? null);
+        $notes = $this->normalizeNullableText($data['notes'] ?? null);
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            function () use ($projectId, $contractId, $retentionStage, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                return DB::transaction(function () use ($projectId, $contractId, $retentionStage, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                    $lockedProject = $this->lockProject($projectId);
+                    $this->assertWithinStrictScope($actor, $lockedProject);
+                    $this->assertProjectNotClosed($lockedProject);
+                    $this->periodLockService->ensureOpen(
+                        (int) $lockedProject->company_id,
+                        $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        $projectId,
+                        new DateTimeImmutable($transactionDate),
+                    );
+
+                    $lockedContract = $this->lockContract($contractId);
+                    $this->assertContractBelongsToProject($lockedContract, $projectId);
+                    $this->assertRetentionStageKnown($retentionStage, $lockedContract->retention_release_schedule);
+
+                    $held = $this->heldRetentionForProject($projectId);
+                    $releasedBefore = $this->releasedRetentionForProject($projectId);
+                    $remaining = bcsub($held, $releasedBefore, 2);
+
+                    if (bccomp($amountProjectCurrency, $remaining, 2) > 0) {
+                        throw new DomainException('RETENTION_RELEASE_EXCEEDS_HELD');
+                    }
+
+                    return FinancialTransaction::create([
+                        'company_id' => (int) $lockedProject->company_id,
+                        'branch_id' => $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        'project_id' => $projectId,
+                        'direction' => FinancialTransaction::DIRECTION_OUT,
+                        'category' => FinancialTransaction::CATEGORY_RETENTION_RELEASE,
+                        'transaction_date' => $transactionDate,
+                        'amount' => $amount,
+                        'currency_code' => $currencyCode,
+                        'exchange_rate_to_project' => $exchangeRate,
+                        'amount_project_currency' => $amountProjectCurrency,
+                        'allocation_amount' => null,
+                        'allocation_currency_code' => null,
+                        'rab_item_id' => null,
+                        'purchase_order_id' => null,
+                        'payable_id' => null,
+                        'invoice_id' => null,
+                        'payroll_entry_id' => null,
+                        'contract_id' => $contractId,
+                        'retention_stage' => $retentionStage,
+                        'counterparty_name' => null,
+                        'reference' => $reference,
+                        'notes' => $notes,
+                        'recorded_by' => $actorId,
+                    ]);
+                });
+            },
+        );
+    }
+
+    /**
      * Kategori manual wajib salah satu MANUAL_CATEGORIES;
      * kategori sistem (termasuk yang sah secara vocabulary)
      * ditolak di jalur manual.
@@ -1151,6 +1300,121 @@ class FinancialTransactionService
                 );
             },
         );
+    }
+
+    private function findContractForRelease(mixed $value): Contract
+    {
+        $contractId = $this->positiveId($value);
+
+        if ($contractId === null) {
+            throw new ModelNotFoundException;
+        }
+
+        // Lookup tanpa global scope konteks ambient; whereNull
+        // menolak kontrak terarsip (ModelNotFound).
+        return Contract::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($contractId);
+    }
+
+    /**
+     * Ambil kontrak terkunci untuk penulis pelepasan retensi
+     * (pola `lockPayroll`): proyek dikunci lebih dulu di
+     * pemanggil. Wajib dipanggil di dalam DB::transaction
+     * sesudah lockProject proyek yang sama.
+     */
+    private function lockContract(int $contractId): Contract
+    {
+        /** @var Contract */
+        return Contract::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->lockForUpdate()
+            ->findOrFail($contractId);
+    }
+
+    /**
+     * Kontrak pelepasan wajib milik proyek yang sama dengan
+     * proyek pelepasan.
+     *
+     * @throws DomainException RETENTION_CONTRACT_MISMATCH
+     */
+    private function assertContractBelongsToProject(Contract $contract, int $projectId): void
+    {
+        if ((int) $contract->project_id !== $projectId) {
+            throw new DomainException('RETENTION_CONTRACT_MISMATCH');
+        }
+    }
+
+    /**
+     * Stage pelepasan terisi wajib sama persis dengan salah
+     * satu `stage` pada `retention_release_schedule` kontrak
+     * bila jadwal tidak null dan tidak kosong. Stage kosong
+     * atau jadwal kosong/null lolos: stage kosong disimpan
+     * null, stage bebas pada jadwal kosong disimpan sebagai
+     * data. Persen jadwal tidak dibaca di sini.
+     *
+     * @throws DomainException RETENTION_RELEASE_STAGE_UNKNOWN
+     */
+    private function assertRetentionStageKnown(?string $retentionStage, mixed $schedule): void
+    {
+        if ($retentionStage === null || ! is_array($schedule) || $schedule === []) {
+            return;
+        }
+
+        foreach ($schedule as $item) {
+            if (is_array($item) && trim((string) ($item['stage'] ?? '')) === $retentionStage) {
+                return;
+            }
+        }
+
+        throw new DomainException('RETENTION_RELEASE_STAGE_UNKNOWN');
+    }
+
+    /**
+     * Retensi tertahan proyek: Σ `retention_amount` invoice
+     * proyek berstatus Approved|Paid, bcadd 2dp (`0.00` bila
+     * belum ada). Invoice Draft/Submitted/Rejected/Cancelled
+     * dan invoice terarsip tidak menahan apa pun (pola
+     * `receivedAmountForInvoice`).
+     */
+    private function heldRetentionForProject(int $projectId): string
+    {
+        $total = '0.00';
+        $amounts = Invoice::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('project_id', $projectId)
+            ->whereIn('status', [Invoice::STATUS_APPROVED, Invoice::STATUS_PAID])
+            ->pluck('retention_amount');
+
+        foreach ($amounts as $amount) {
+            $total = bcadd($total, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        return bcadd($total, '0', 2);
+    }
+
+    /**
+     * Retensi sudah terlepas proyek: Σ `amount_project_currency`
+     * kas berkategori `retention_release` proyek itu, bcadd
+     * 2dp (`0.00` bila belum ada; pola `paidAmountForPayable`).
+     */
+    private function releasedRetentionForProject(int $projectId): string
+    {
+        $total = '0.00';
+        $amounts = FinancialTransaction::query()
+            ->withoutGlobalScopes()
+            ->where('project_id', $projectId)
+            ->where('category', FinancialTransaction::CATEGORY_RETENTION_RELEASE)
+            ->pluck('amount_project_currency');
+
+        foreach ($amounts as $amount) {
+            $total = bcadd($total, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        return bcadd($total, '0', 2);
     }
 
     private function findProject(int $projectId): Project
