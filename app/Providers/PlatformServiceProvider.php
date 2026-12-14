@@ -50,6 +50,10 @@ use App\Domains\Field\Policies\DailyReportPolicy;
 use App\Domains\Field\Policies\FieldSyncConflictPolicy;
 use App\Domains\Field\Policies\OpnamePeriodPolicy;
 use App\Domains\Field\Policies\ProgressEntryPolicy;
+use App\Domains\HSE\Models\Incident;
+use App\Domains\HSE\Models\SafetyInspection;
+use App\Domains\HSE\Policies\IncidentPolicy;
+use App\Domains\HSE\Policies\SafetyInspectionPolicy;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\Role;
@@ -172,6 +176,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(QualityInspection::class, QualityInspectionPolicy::class);
         Gate::policy(LabTest::class, LabTestPolicy::class);
         Gate::policy(NonConformance::class, NonConformancePolicy::class);
+        Gate::policy(SafetyInspection::class, SafetyInspectionPolicy::class);
+        Gate::policy(Incident::class, IncidentPolicy::class);
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),

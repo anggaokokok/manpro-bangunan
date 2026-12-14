@@ -25,6 +25,8 @@ use App\Domains\Field\Filament\Resources\DailyReportResource;
 use App\Domains\Field\Filament\Resources\FieldSyncConflictResource;
 use App\Domains\Field\Filament\Resources\OpnamePeriodResource;
 use App\Domains\Field\Filament\Resources\ProgressEntryResource;
+use App\Domains\HSE\Filament\Resources\IncidentResource;
+use App\Domains\HSE\Filament\Resources\SafetyInspectionResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
 use App\Domains\Master\Filament\Resources\CompanyResource;
@@ -141,6 +143,8 @@ class AdminPanelProvider extends PanelProvider
                 QualityInspectionResource::class,
                 LabTestResource::class,
                 NonConformanceResource::class,
+                SafetyInspectionResource::class,
+                IncidentResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

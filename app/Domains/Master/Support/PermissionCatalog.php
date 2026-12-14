@@ -259,6 +259,16 @@ class PermissionCatalog
             'quality.non-conformances.view',
             'quality.non-conformances.create',
             'quality.non-conformances.update',
+            // K3 (Task 5 Tahap 6): view (list/view), create (halaman
+            // create lewat service), update (aksi
+            // `completeFollowUp`). `delete` sengaja TIDAK di-seed:
+            // tidak ada permukaan hapus record K3.
+            'hse.safety-inspections.view',
+            'hse.safety-inspections.create',
+            'hse.safety-inspections.update',
+            'hse.incidents.view',
+            'hse.incidents.create',
+            'hse.incidents.update',
         ];
     }
 }
