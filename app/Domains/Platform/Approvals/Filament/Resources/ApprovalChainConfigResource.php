@@ -177,10 +177,13 @@ class ApprovalChainConfigResource extends Resource
                     ->label('Subject key')
                     ->searchable()
                     ->sortable(),
+                // numeric() lebih dulu: keduanya menulis formatter
+                // state yang sama — formatter kustom terakhir wajib
+                // menang dan mengembalikan string, bukan int/array.
                 TextColumn::make('steps')
                     ->label('Jumlah langkah')
-                    ->formatStateUsing(static fn (mixed $state): int => is_array($state) ? count($state) : 0)
-                    ->numeric(),
+                    ->numeric()
+                    ->formatStateUsing(static fn (mixed $state): string => (string) (is_array($state) ? count($state) : 0)),
                 IconColumn::make('is_active')
                     ->label('Aktif')
                     ->boolean(),
