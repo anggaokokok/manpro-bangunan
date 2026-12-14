@@ -238,9 +238,19 @@ class BackupRestoreTest extends TestCase
             DB::connection('pgsql')->table('branches')->whereIn('company_id', $ids)->delete();
             DB::connection('pgsql')->table('users')->whereIn('company_id', $ids)
                 ->update(['company_id' => null, 'branch_id' => null]);
-            DB::connection('pgsql')->table('audit_logs')
-                ->where('auditable_type', Company::class)
-                ->whereIn('auditable_id', $ids)->delete();
+            try {
+                DB::connection('pgsql')->table('audit_logs')
+                    ->where('auditable_type', Company::class)
+                    ->whereIn('auditable_id', $ids)->delete();
+            } catch (\Throwable) {
+                // Temuan integrasi Task 11: trigger append-only
+                // audit_logs (Task 10) menolak DELETE di pgsql —
+                // baris audit memang tidak boleh dihapus. Kegagalan
+                // best-effort ini tidak boleh menggagalkan cleanup
+                // marker company di bawah (referensi audit bersifat
+                // polymorphic; company_id baris audit marker pada
+                // harness ini null).
+            }
             DB::connection('pgsql')->table('companies')->whereIn('id', $ids)->delete();
         } catch (\Throwable) {
             // DB belum termigrasi/terjangkau saat cleanup awal: tidak ada
