@@ -10,8 +10,11 @@ use App\Domains\Finance\Filament\Resources\Pages\ViewFinancialTransaction;
 use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Master\Models\User;
 use App\Domains\Procurement\Models\PurchaseOrder;
+use App\Domains\Reports\Exports\FinancialTransactionExport;
+use App\Domains\Reports\Services\ReportExportService;
 use DateTimeInterface;
 use DomainException;
+use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
@@ -27,6 +30,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use Maatwebsite\Excel\Facades\Excel;
 
 /**
  * Resource ledger kas: daftar/view baris kas dan halaman
@@ -44,6 +48,9 @@ use Illuminate\Validation\ValidationException;
  * company-nya, dan bila terikat cabang hanya baris
  * branch-nya sendiri atau baris level company (branch
  * null). Jalur tulis strict di service.
+ * Aksi header `ekspor_excel`/`ekspor_pdf` (Task 4 Tahap 8)
+ * mengunduh register kas dari ReportExportService,
+ * digerbang reports.exports.create; tidak pernah menulis.
  */
 class FinancialTransactionResource extends Resource
 {
@@ -317,6 +324,58 @@ class FinancialTransactionResource extends Resource
             ])
             ->filters([
                 //
+            ])
+            ->headerActions([
+                // Ekspor adalah baca turunan: digerbang
+                // reports.exports.create (bukan permission update
+                // resource); baris service tetap scope baca
+                // lenient aktor dan tidak pernah menulis model.
+                Action::make('ekspor_excel')
+                    ->label('Ekspor Excel')
+                    ->visible(static function (): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('reports.exports.create');
+                    })
+                    ->action(static function (): mixed {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('reports.exports.create')) {
+                            abort(403);
+                        }
+
+                        $rows = app(ReportExportService::class)->transactionRows($actor);
+
+                        return Excel::download(
+                            new FinancialTransactionExport(collect($rows)),
+                            'kas-'.now()->format('Ymd').'.xlsx',
+                        );
+                    }),
+                Action::make('ekspor_pdf')
+                    ->label('Ekspor PDF')
+                    ->visible(static function (): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('reports.exports.create');
+                    })
+                    ->action(static function (): mixed {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('reports.exports.create')) {
+                            abort(403);
+                        }
+
+                        $rows = app(ReportExportService::class)->transactionRows($actor);
+                        $pdf = app(ReportExportService::class)->pdfForRows('Register Kas', $rows);
+
+                        return response()->streamDownload(
+                            static function () use ($pdf): void {
+                                echo $pdf;
+                            },
+                            'kas-'.now()->format('Ymd').'.pdf',
+                            ['Content-Type' => 'application/pdf'],
+                        );
+                    }),
             ])
             ->actions([
                 ViewAction::make(),

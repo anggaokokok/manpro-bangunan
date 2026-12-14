@@ -331,6 +331,13 @@ class PermissionCatalog
             // menulis; seluruh angka diturunkan dari service
             // pemiliknya.
             'reports.owner-report.view',
+            // Reports ekspor register (Task 4 Tahap 8): hanya
+            // permission buat ekspor baca turunan (Excel/PDF dari
+            // baris ReportExportService yang sama). Ekspor tidak
+            // pernah menulis dan tidak memakai permission update
+            // resource pemilik; scope baris tetap scope baca
+            // lenient aktor pada service-nya.
+            'reports.exports.create',
         ];
     }
 }

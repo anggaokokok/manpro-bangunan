@@ -7,6 +7,8 @@ use App\Domains\Master\Models\User;
 use App\Domains\Procurement\Filament\Resources\Pages\ListPayables;
 use App\Domains\Procurement\Filament\Resources\Pages\ViewPayable;
 use App\Domains\Procurement\Models\Payable;
+use App\Domains\Reports\Exports\PayableExport;
+use App\Domains\Reports\Services\ReportExportService;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -26,6 +28,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
+use Maatwebsite\Excel\Facades\Excel;
 
 /**
  * Resource hutang: daftar/view sebagai proyeksi baca atas
@@ -44,6 +47,9 @@ use Illuminate\Validation\ValidationException;
  * platform tanpa filter; aktor terikat hanya company-nya, dan
  * bila terikat cabang hanya baris branch-nya sendiri atau baris
  * level company (branch null).
+ * Aksi header `ekspor_excel`/`ekspor_pdf` (Task 4 Tahap 8)
+ * mengunduh register hutang dari ReportExportService,
+ * digerbang reports.exports.create; tidak pernah menulis.
  */
 class PayableResource extends Resource
 {
@@ -199,6 +205,58 @@ class PayableResource extends Resource
             ])
             ->filters([
                 //
+            ])
+            ->headerActions([
+                // Ekspor adalah baca turunan: digerbang
+                // reports.exports.create (bukan permission update
+                // resource); baris service tetap scope baca
+                // lenient aktor dan tidak pernah menulis model.
+                Action::make('ekspor_excel')
+                    ->label('Ekspor Excel')
+                    ->visible(static function (): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('reports.exports.create');
+                    })
+                    ->action(static function (): mixed {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('reports.exports.create')) {
+                            abort(403);
+                        }
+
+                        $rows = app(ReportExportService::class)->payableRows($actor);
+
+                        return Excel::download(
+                            new PayableExport(collect($rows)),
+                            'hutang-'.now()->format('Ymd').'.xlsx',
+                        );
+                    }),
+                Action::make('ekspor_pdf')
+                    ->label('Ekspor PDF')
+                    ->visible(static function (): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('reports.exports.create');
+                    })
+                    ->action(static function (): mixed {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('reports.exports.create')) {
+                            abort(403);
+                        }
+
+                        $rows = app(ReportExportService::class)->payableRows($actor);
+                        $pdf = app(ReportExportService::class)->pdfForRows('Register Hutang', $rows);
+
+                        return response()->streamDownload(
+                            static function () use ($pdf): void {
+                                echo $pdf;
+                            },
+                            'hutang-'.now()->format('Ymd').'.pdf',
+                            ['Content-Type' => 'application/pdf'],
+                        );
+                    }),
             ])
             ->actions([
                 ViewAction::make(),
