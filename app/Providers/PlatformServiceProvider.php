@@ -54,6 +54,7 @@ use App\Domains\FieldHR\Models\Attendance;
 use App\Domains\FieldHR\Models\PayrollEntry;
 use App\Domains\FieldHR\Policies\AttendancePolicy;
 use App\Domains\FieldHR\Policies\PayrollEntryPolicy;
+use App\Domains\Finance\Approvals\InvoiceApprovalHandler;
 use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Finance\Models\Invoice;
 use App\Domains\Finance\Models\InvoiceLine;
@@ -209,6 +210,11 @@ class PlatformServiceProvider extends ServiceProvider
         app(ApprovalSubjectHandlerRegistry::class)->register(
             OpnamePeriod::class,
             app(OpnamePeriodApprovalHandler::class),
+        );
+
+        app(ApprovalSubjectHandlerRegistry::class)->register(
+            Invoice::class,
+            app(InvoiceApprovalHandler::class),
         );
 
         if ($this->app->runningInConsole()) {

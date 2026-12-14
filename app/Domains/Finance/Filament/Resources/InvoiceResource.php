@@ -8,9 +8,12 @@ use App\Domains\Finance\Filament\Resources\Pages\EditInvoice;
 use App\Domains\Finance\Filament\Resources\Pages\ListInvoices;
 use App\Domains\Finance\Filament\Resources\Pages\ViewInvoice;
 use App\Domains\Finance\Models\Invoice;
+use App\Domains\Finance\Services\InvoiceService;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use DateTimeInterface;
 use DomainException;
+use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
@@ -18,13 +21,16 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -35,8 +41,9 @@ use Illuminate\Validation\ValidationException;
  * service), halaman edit hanya untuk Draft memanggil
  * updateDraft, dan halaman view dengan aksi lampirkan berkas
  * gate (dua tipe), ubah info faktur pajak, dan cancel draft.
- * Tidak ada aksi hapus generik; penomoran + submit adalah
- * Task 3.
+ * Tidak ada aksi hapus generik; submit approval bernomor
+ * (Task 3) adalah aksi tabel `submit` di daftar ini dan aksi
+ * header di halaman view-nya.
  *
  * Daftar mengikuti semantik baca lenient entitas baru: aktor
  * platform tanpa filter; aktor terikat hanya company-nya, dan
@@ -106,6 +113,15 @@ class InvoiceResource extends Resource
             'INVOICE_NOT_ATTACHABLE' => 'Invoice tidak dapat dilampiri berkas pada status ini.',
             'INVOICE_NOT_EDITABLE' => 'Info faktur pajak invoice tidak dapat diubah pada status ini.',
             'INVOICE_NOT_DRAFT' => 'Hanya Draft termin yang dapat dibatalkan.',
+            'INVOICE_NOT_SUBMITTABLE' => 'Invoice hanya dapat diajukan dari Draft atau Rejected.',
+            'INVOICE_NOT_SUBMITTED' => 'Invoice tidak sedang Submitted.',
+            'INVOICE_OPNAME_NOT_APPROVED' => 'Opname pemicu harus berstatus Approved.',
+            'INVOICE_GROSS_EXCEEDS_ELIGIBLE' => 'Gross termin melampaui progres Approved yang masih dapat ditagih.',
+            'INVOICE_EXCEEDS_CONTRACT_VALUE' => 'Gross termin melampaui sisa nilai kontrak saat ini.',
+            'PERIOD_CLOSED' => 'Periode tanggal invoice sudah Closed.',
+            'PERIOD_NOT_DEFINED' => 'Periode tanggal invoice belum terdefinisi.',
+            'APPROVAL_CHAIN_NOT_CONFIGURED' => 'Rantai approval invoice belum dikonfigurasi.',
+            'APPROVAL_ALREADY_PENDING' => 'Pengajuan approval invoice sudah berjalan.',
             default => 'Data termin tidak valid.',
         };
     }
@@ -342,6 +358,59 @@ class InvoiceResource extends Resource
             ])
             ->actions([
                 ViewAction::make(),
+                Action::make('submit')
+                    ->label('Ajukan persetujuan termin')
+                    ->color('success')
+                    ->requiresConfirmation()
+                    ->visible(static function (Invoice $record): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User
+                            && in_array($record->status, [Invoice::STATUS_DRAFT, Invoice::STATUS_REJECTED], true)
+                            && $user->can('update', $record)
+                            && app(ApprovalRequestPolicy::class)->submit($user, 'invoice');
+                    })
+                    ->action(static function (Invoice $record): void {
+                        $actor = auth()->user();
+
+                        // Gerbang aksi submit: boleh update record
+                        // (strict + bukan Closed) DAN gerbang
+                        // pengajuan approval umum subject_key
+                        // `invoice`; service memeriksa ulang
+                        // scope/Closed/status/opname/penjaga/
+                        // periode/rantai sebelum nomor dialokasikan.
+                        if (! $actor instanceof User
+                            || ! $actor->can('update', $record)
+                            || ! app(ApprovalRequestPolicy::class)->submit($actor, 'invoice')) {
+                            abort(403);
+                        }
+
+                        try {
+                            app(InvoiceService::class)->submitForApproval((int) $record->getKey(), $actor);
+
+                            Notification::make()
+                                ->title('Invoice berhasil diajukan untuk persetujuan.')
+                                ->success()
+                                ->send();
+                        } catch (AuthorizationException) {
+                            abort(403);
+                        } catch (ValidationException) {
+                            Notification::make()
+                                ->title('Data termin tidak valid.')
+                                ->danger()
+                                ->send();
+                        } catch (DomainException $e) {
+                            Notification::make()
+                                ->title(InvoiceResource::domainExceptionTitle($e))
+                                ->danger()
+                                ->send();
+                        } catch (ModelNotFoundException) {
+                            Notification::make()
+                                ->title('Invoice termin tidak ditemukan.')
+                                ->danger()
+                                ->send();
+                        }
+                    }),
             ])
             ->bulkActions([
                 //

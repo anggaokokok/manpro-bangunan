@@ -6,6 +6,7 @@ use App\Domains\Finance\Filament\Resources\InvoiceResource;
 use App\Domains\Finance\Models\Invoice;
 use App\Domains\Finance\Services\InvoiceService;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DatePicker;
@@ -24,8 +25,8 @@ use Illuminate\Validation\ValidationException;
  * (dari InvoiceResource::infolist) dengan aksi header lampirkan
  * berkas (BA termin `signed_minutes` dan berkas invoice
  * `invoice_document`), ubah info faktur pajak, dan batalkan
- * draft — semuanya memanggil InvoiceService. Aksi submit
- * approval dengan nomor adalah Task 3, bukan halaman ini.
+ * draft, dan submit approval bernomor (Task 3) — semuanya
+ * memanggil InvoiceService.
  */
 class ViewInvoice extends ViewRecord
 {
@@ -102,6 +103,14 @@ class ViewInvoice extends ViewRecord
                 ->action(function (): void {
                     $this->runCancelDraft();
                 }),
+            Action::make('submit')
+                ->label('Ajukan persetujuan termin')
+                ->color('success')
+                ->requiresConfirmation()
+                ->visible(fn (): bool => $this->canSubmitApproval())
+                ->action(function (): void {
+                    $this->runSubmitApproval();
+                }),
         ];
     }
 
@@ -137,6 +146,24 @@ class ViewInvoice extends ViewRecord
             && $this->record->status === Invoice::STATUS_DRAFT
             && $user instanceof User
             && $user->can('update', $this->record);
+    }
+
+    /**
+     * Pengajuan approval hanya pada Draft/Rejected oleh aktor
+     * yang boleh update record DAN lolos gerbang pengajuan umum
+     * ApprovalRequestPolicy::submit untuk subject_key `invoice`;
+     * service memeriksa ulang semuanya (termasuk periode dan
+     * rantai) sebelum nomor dialokasikan.
+     */
+    private function canSubmitApproval(): bool
+    {
+        $user = auth()->user();
+
+        return $this->record instanceof Invoice
+            && in_array($this->record->status, [Invoice::STATUS_DRAFT, Invoice::STATUS_REJECTED], true)
+            && $user instanceof User
+            && $user->can('update', $this->record)
+            && app(ApprovalRequestPolicy::class)->submit($user, 'invoice');
     }
 
     /**
@@ -292,6 +319,50 @@ class ViewInvoice extends ViewRecord
 
             Notification::make()
                 ->title('Draft termin berhasil dibatalkan.')
+                ->success()
+                ->send();
+        } catch (AuthorizationException) {
+            abort(403);
+        } catch (ValidationException) {
+            Notification::make()
+                ->title('Data termin tidak valid.')
+                ->danger()
+                ->send();
+        } catch (DomainException $e) {
+            Notification::make()
+                ->title(InvoiceResource::domainExceptionTitle($e))
+                ->danger()
+                ->send();
+        } catch (ModelNotFoundException) {
+            Notification::make()
+                ->title('Invoice termin tidak ditemukan.')
+                ->danger()
+                ->send();
+        }
+    }
+
+    /**
+     * Aksi submit approval: delegasikan ke
+     * InvoiceService::submitForApproval (alokasi nomor P-12 +
+     * pengajuan approval dalam satu transaksi tulis); gerbang
+     * UI diperiksa ulang di handler sebelum service dipanggil.
+     */
+    private function runSubmitApproval(): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User
+            || ! $this->record instanceof Invoice
+            || ! $actor->can('update', $this->record)
+            || ! app(ApprovalRequestPolicy::class)->submit($actor, 'invoice')) {
+            abort(403);
+        }
+
+        try {
+            app(InvoiceService::class)->submitForApproval((int) $this->record->getKey(), $actor);
+
+            Notification::make()
+                ->title('Invoice berhasil diajukan untuk persetujuan.')
                 ->success()
                 ->send();
         } catch (AuthorizationException) {

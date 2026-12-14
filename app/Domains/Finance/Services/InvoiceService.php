@@ -13,7 +13,12 @@ use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Finance\Models\Invoice;
 use App\Domains\Finance\Models\InvoiceLine;
 use App\Domains\Master\Models\User;
+use App\Domains\Platform\Approvals\Models\ApprovalRequest;
+use App\Domains\Platform\Approvals\Services\ApprovalConfigService;
+use App\Domains\Platform\Approvals\Services\ApprovalService;
 use App\Domains\Platform\Audit\Services\AuditLogger;
+use App\Domains\Platform\Numbering\Services\DocumentNumberService;
+use App\Domains\Platform\Periods\Services\PeriodLockService;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
@@ -29,11 +34,12 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Satu-satunya penulis dokumen termin `Invoice`/`InvoiceLine`
- * (fondasi Tahap 7, Task 2): Draft lahir dari OpnamePeriod
- * Approved lewat `createDraft()`; submit bernomor + approval +
- * gerbang Paid adalah Task berikutnya (Task 3-4) pada service
- * yang sama. Domain Finance membaca OpnamePeriod/ProgressEntry
+ * Satu-satunya penulis dokumen termin `Invoice`/`InvoiceLine`:
+ * Draft lahir dari OpnamePeriod Approved lewat `createDraft()`
+ * (Task 2); submit bernomor P-12 + approval lewat
+ * `submitForApproval()` dan gerbang Paid §7.3 lewat
+ * `transitionToPaidIfSettled()` (Task 3) pada service yang sama.
+ * Domain Finance membaca OpnamePeriod/ProgressEntry
  * read-only dan tidak pernah menulis tabel domain lain.
  *
  * Hitungan termin dikunci: eligibilitas per RabItem dihitung
@@ -80,6 +86,10 @@ class InvoiceService
         private readonly CompanyContext $companyContext,
         private readonly DocumentAttachmentService $attachmentService,
         private readonly AuditLogger $auditLogger,
+        private readonly ApprovalService $approvalService,
+        private readonly ApprovalConfigService $approvalConfigService,
+        private readonly DocumentNumberService $documentNumberService,
+        private readonly PeriodLockService $periodLockService,
     ) {}
 
     /**
@@ -124,8 +134,8 @@ class InvoiceService
             $companyId,
             $branchId,
             $actorId,
-            function () use ($projectId, $opnameId, $invoiceDate, $taxInvoiceNumber, $taxInvoiceDate, $notes, $actor, $actorId): Invoice {
-                return DB::transaction(function () use ($projectId, $opnameId, $invoiceDate, $taxInvoiceNumber, $taxInvoiceDate, $notes, $actor, $actorId): Invoice {
+            function () use ($projectId, $opnameId, $invoiceDate, $taxInvoiceNumber, $taxInvoiceDate, $notes, $actor): Invoice {
+                return DB::transaction(function () use ($projectId, $opnameId, $invoiceDate, $taxInvoiceNumber, $taxInvoiceDate, $notes, $actor): Invoice {
                     // Kunci proyek paling pertama: seluruh bacaan
                     // penjaga sesudah ini dari angka terkunci.
                     $lockedProject = $this->lockProject($projectId);
@@ -478,6 +488,370 @@ class InvoiceService
     }
 
     /**
+     * Ajukan termin untuk approval subjek `invoice`. Urutan P-12
+     * persis: (1) penjaga kumulatif/kontrak read-only terhadap
+     * baris tersimpan mengecualikan invoice ini; (2) `ensureOpen`
+     * tanggal invoice; (3) `resolveSteps('invoice', ...)`
+     * read-only — rantai tak terkonfigurasi menolak SEBELUM nomor
+     * terbakar; (4) bila `number` null, alokasi
+     * `DocumentNumberService::next(..., 'invoice', at: invoice_date)`
+     * dalam `runWith(scope proyek, aktor)` SEBELUM transaksi tulis
+     * dibuka (nomor teralokasi yang gagal sesudahnya hangus
+     * sebagai gap registry yang sah); (5) satu `DB::transaction`
+     * dalam `runWith`: kunci proyek lalu invoice, periksa ulang
+     * status/scope/Closed/opname/penjaga/`ensureOpen`, tulis
+     * `Submitted` + `number` + `submitted_by`/`submitted_at` +
+     * `rejection_reason` null dengan tepat satu audit manual
+     * `submitted` (observer generik ditekan), lalu
+     * `ApprovalService::submit(...)` dalam transaksi yang sama.
+     * Invoice `Submitted` didelegasikan langsung ke
+     * `ApprovalService::submit` (pola RabRevisionService::
+     * submitForApproval; normalnya melempar
+     * `APPROVAL_ALREADY_PENDING` dari guard existing).
+     * Resubmit dari `Rejected` mempertahankan nomor yang sama.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek
+     * @throws DomainException PROJECT_CLOSED | INVOICE_NOT_SUBMITTABLE | INVOICE_OPNAME_NOT_APPROVED | INVOICE_CONTRACT_REQUIRED | INVOICE_GROSS_EXCEEDS_ELIGIBLE | INVOICE_EXCEEDS_CONTRACT_VALUE | PERIOD_CLOSED | PERIOD_NOT_DEFINED | APPROVAL_CHAIN_NOT_CONFIGURED | APPROVAL_ALREADY_PENDING
+     * @throws ModelNotFoundException Bila invoice/proyek/opname tidak ada atau terarsip
+     */
+    public function submitForApproval(int $invoiceId, User $actor): ApprovalRequest
+    {
+        $invoice = $this->findInvoice($invoiceId);
+        $project = $this->findProject((int) $invoice->project_id);
+        $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
+
+        if (in_array($invoice->status, [Invoice::STATUS_APPROVED, Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true)) {
+            throw new DomainException('INVOICE_NOT_SUBMITTABLE');
+        }
+
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        if ($invoice->status === Invoice::STATUS_SUBMITTED) {
+            return $this->approvalService->submit(Invoice::class, $invoiceId, 'invoice', $actorId);
+        }
+
+        $this->assertTriggerOpnameApproved($invoice);
+
+        // (1) Penjaga read-only terhadap baris tersimpan,
+        // mengecualikan invoice ini, sebelum gerbang apa pun.
+        $this->assertStoredLinesWithinGuards($invoice);
+
+        $companyId = (int) $invoice->company_id;
+        $branchId = $invoice->branch_id !== null ? (int) $invoice->branch_id : null;
+        $invoiceDateAt = $this->invoiceDateAt($invoice);
+
+        // (2) Periode tanggal invoice wajib Open.
+        $this->periodLockService->ensureOpen($companyId, $branchId, (int) $invoice->project_id, $invoiceDateAt);
+
+        // (3) Rantai approval wajib terkonfigurasi sebelum nomor
+        // dialokasikan: penolakan di sini tidak membakar nomor.
+        $this->approvalConfigService->resolveSteps('invoice', $companyId, $branchId);
+
+        // (4) Alokasi nomor P-12 sebelum transaksi tulis dibuka;
+        // nomor yang sudah ada (resubmit Rejected) dipertahankan.
+        $number = $invoice->number !== null && trim((string) $invoice->number) !== ''
+            ? (string) $invoice->number
+            : $this->companyContext->runWith(
+                $companyId,
+                $branchId,
+                $actorId,
+                fn (): string => $this->documentNumberService->next(
+                    $companyId,
+                    $branchId,
+                    (string) $project->code,
+                    'invoice',
+                    at: $invoiceDateAt,
+                ),
+            );
+
+        // (5) Satu transaksi tulis: kunci proyek lalu invoice,
+        // periksa ulang semuanya pada angka terkunci, tulis
+        // status, lalu ApprovalService::submit bergabung ke
+        // transaksi yang sama.
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            function () use ($invoiceId, $actor, $actorId, $number): ApprovalRequest {
+                return DB::transaction(function () use ($invoiceId, $actor, $actorId, $number): ApprovalRequest {
+                    $locked = $this->lockInvoiceForWrite($invoiceId, $actor);
+
+                    if ($locked->status === Invoice::STATUS_SUBMITTED) {
+                        return $this->approvalService->submit(Invoice::class, $invoiceId, 'invoice', $actorId);
+                    }
+
+                    if (! in_array($locked->status, [Invoice::STATUS_DRAFT, Invoice::STATUS_REJECTED], true)) {
+                        throw new DomainException('INVOICE_NOT_SUBMITTABLE');
+                    }
+
+                    $this->assertTriggerOpnameApproved($locked);
+                    $this->assertStoredLinesWithinGuards($locked);
+                    $this->periodLockService->ensureOpen(
+                        (int) $locked->company_id,
+                        $locked->branch_id !== null ? (int) $locked->branch_id : null,
+                        (int) $locked->project_id,
+                        $this->invoiceDateAt($locked),
+                    );
+
+                    $beforeStatus = (string) $locked->status;
+                    $submittedAt = now();
+                    $locked->status = Invoice::STATUS_SUBMITTED;
+                    $locked->number = $number;
+                    $locked->submitted_by = $actorId;
+                    $locked->submitted_at = $submittedAt;
+                    $locked->rejection_reason = null;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'submitted', ['status' => $beforeStatus], [
+                        'status' => Invoice::STATUS_SUBMITTED,
+                        'number' => $number,
+                        'submitted_by' => $actorId,
+                        'submitted_at' => $submittedAt->format('Y-m-d H:i:s'),
+                    ], $actorId);
+
+                    return $this->approvalService->submit(Invoice::class, $invoiceId, 'invoice', $actorId);
+                });
+            },
+        );
+    }
+
+    /**
+     * Finalisasi approval: invoice Submitted -> Approved dengan
+     * tepat satu audit manual `approved` (observer generik
+     * ditekan). Hanya dipanggil handler `invoice` dari dalam
+     * transaksi keputusan ApprovalService (otorisasi aktor —
+     * maker != checker, scope strict, peran snapshot — tetap
+     * milik ApprovalService). Proyek dikunci lebih dulu lalu
+     * invoice; kegagalan pemeriksaan ulang mana pun membatalkan
+     * keputusan approval utuh (rollback transaksi luar).
+     * Approval TIDAK pernah menunggu berkas — gerbang §7.3 hanya
+     * untuk transisi ke Paid.
+     *
+     * @throws DomainException INVOICE_NOT_SUBMITTED | PROJECT_CLOSED | INVOICE_OPNAME_NOT_APPROVED | INVOICE_CONTRACT_REQUIRED | INVOICE_GROSS_EXCEEDS_ELIGIBLE | INVOICE_EXCEEDS_CONTRACT_VALUE | PERIOD_CLOSED | PERIOD_NOT_DEFINED
+     * @throws ModelNotFoundException Bila invoice/proyek/opname tidak ada atau terarsip
+     */
+    public function markApprovedByApproval(ApprovalRequest $request, int $actorId): void
+    {
+        $invoice = $this->findInvoice((int) $request->subject_id);
+        $projectId = (int) $invoice->project_id;
+
+        $this->companyContext->runWith(
+            (int) $invoice->company_id,
+            $invoice->branch_id !== null ? (int) $invoice->branch_id : null,
+            $actorId,
+            function () use ($request, $actorId, $projectId): void {
+                DB::transaction(function () use ($request, $actorId, $projectId): void {
+                    $invoiceId = (int) $request->subject_id;
+                    $lockedProject = $this->lockProject($projectId);
+
+                    /** @var Invoice $locked */
+                    $locked = Invoice::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->lockForUpdate()
+                        ->findOrFail($invoiceId);
+
+                    if ($locked->status !== Invoice::STATUS_SUBMITTED) {
+                        throw new DomainException('INVOICE_NOT_SUBMITTED');
+                    }
+
+                    $this->assertProjectNotClosed($lockedProject);
+                    $this->assertTriggerOpnameApproved($locked);
+                    $this->assertStoredLinesWithinGuards($locked);
+                    $this->periodLockService->ensureOpen(
+                        (int) $lockedProject->company_id,
+                        $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        (int) $lockedProject->id,
+                        $this->invoiceDateAt($locked),
+                    );
+
+                    $beforeStatus = (string) $locked->status;
+                    $approvedAt = now();
+                    $locked->status = Invoice::STATUS_APPROVED;
+                    $locked->approved_by = $actorId;
+                    $locked->approved_at = $approvedAt;
+                    $locked->rejection_reason = null;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'approved', ['status' => $beforeStatus], [
+                        'status' => Invoice::STATUS_APPROVED,
+                        'approved_by' => $actorId,
+                        'approved_at' => $approvedAt->format('Y-m-d H:i:s'),
+                    ], $actorId);
+                });
+            },
+        );
+    }
+
+    /**
+     * Finalisasi penolakan: invoice Submitted -> Rejected dengan
+     * `rejection_reason` terisi dan nomor dipertahankan (resubmit
+     * tidak mengalokasi nomor baru), tepat satu audit manual
+     * `rejected` (observer generik ditekan). Hanya dipanggil
+     * handler `invoice` dari dalam transaksi keputusan
+     * ApprovalService.
+     *
+     * @throws DomainException INVOICE_NOT_SUBMITTED
+     * @throws ModelNotFoundException Bila invoice tidak ada atau terarsip
+     * @throws ValidationException field rejection_reason Bila alasan kosong (backstop; ApprovalService::reject sudah menolak)
+     */
+    public function markRejectedByApproval(ApprovalRequest $request, int $actorId, string $reason): void
+    {
+        $trimmedReason = trim($reason);
+
+        if ($trimmedReason === '') {
+            throw ValidationException::withMessages([
+                'rejection_reason' => ['Alasan penolakan wajib diisi.'],
+            ]);
+        }
+
+        $invoice = $this->findInvoice((int) $request->subject_id);
+        $projectId = (int) $invoice->project_id;
+
+        $this->companyContext->runWith(
+            (int) $invoice->company_id,
+            $invoice->branch_id !== null ? (int) $invoice->branch_id : null,
+            $actorId,
+            function () use ($request, $actorId, $projectId, $trimmedReason): void {
+                DB::transaction(function () use ($request, $actorId, $projectId, $trimmedReason): void {
+                    $invoiceId = (int) $request->subject_id;
+                    $this->lockProject($projectId);
+
+                    /** @var Invoice $locked */
+                    $locked = Invoice::query()
+                        ->withoutGlobalScopes()
+                        ->whereNull('deleted_at')
+                        ->lockForUpdate()
+                        ->findOrFail($invoiceId);
+
+                    if ($locked->status !== Invoice::STATUS_SUBMITTED) {
+                        throw new DomainException('INVOICE_NOT_SUBMITTED');
+                    }
+
+                    $beforeStatus = (string) $locked->status;
+                    $locked->status = Invoice::STATUS_REJECTED;
+                    $locked->rejection_reason = $trimmedReason;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'rejected', ['status' => $beforeStatus], [
+                        'status' => Invoice::STATUS_REJECTED,
+                        'rejection_reason' => $trimmedReason,
+                    ], $actorId);
+                });
+            },
+        );
+    }
+
+    /**
+     * Gerbang Paid §7.3 berurutan: opname pemicu wajib tetap
+     * Approved (`INVOICE_OPNAME_NOT_APPROVED`), BA opname
+     * `signed_minutes` gate-usable pada invoice wajib ada
+     * (`INVOICE_BA_REQUIRED`), berkas `invoice_document`
+     * gate-usable pada invoice wajib ada
+     * (`INVOICE_DOCUMENT_REQUIRED`). Pemeriksaan gerbang ini
+     * hanya pada transisi ke Paid, bukan pada submit/approve.
+     * Tidak memeriksa status invoice/kumulatif (milik
+     * `transitionToPaidIfSettled`).
+     *
+     * @throws DomainException INVOICE_OPNAME_NOT_APPROVED | INVOICE_BA_REQUIRED | INVOICE_DOCUMENT_REQUIRED
+     */
+    public function assertPaidGateSatisfied(Invoice $invoice): void
+    {
+        $opname = OpnamePeriod::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->find($invoice->opname_period_id);
+
+        if ($opname === null
+            || (int) $opname->project_id !== (int) $invoice->project_id
+            || $opname->status !== OpnamePeriod::STATUS_APPROVED) {
+            throw new DomainException('INVOICE_OPNAME_NOT_APPROVED');
+        }
+
+        if (! $this->attachmentService->usableForGate(Invoice::class, (int) $invoice->id, 'signed_minutes')) {
+            throw new DomainException('INVOICE_BA_REQUIRED');
+        }
+
+        if (! $this->attachmentService->usableForGate(Invoice::class, (int) $invoice->id, 'invoice_document')) {
+            throw new DomainException('INVOICE_DOCUMENT_REQUIRED');
+        }
+    }
+
+    /**
+     * Transisi Approved -> Paid bila kumulatif diterima sudah
+     * melunasi `net_amount` DAN gerbang berkas §7.3 lengkap.
+     * Satu transaksi terkunci (proyek lalu invoice; scope strict
+     * + proyek tidak Closed ditegakkan `lockInvoiceForWrite` dan
+     * exception-nya diteruskan). Mengembalikan `false` TANPA
+     * tulis dan tanpa exception bila status bukan Approved
+     * (termasuk Paid terminal), kumulatif diterima masih di
+     * bawah net, atau salah satu kode gerbang §7.3 gagal —
+     * pemanggil kas/berkas (Task 4) tidak boleh gagal hanya
+     * karena gate belum lengkap. Kegagalan lain (scope, Closed,
+     * DB) tetap exception. Efek bila lolos: `Paid` + tepat satu
+     * audit manual `paid` (observer generik ditekan), return
+     * `true`. Method ini tidak menulis kas dan tidak memeriksa
+     * `ensureOpen` (tanggal posting kasnya sudah diperiksa
+     * pemanggil kas; transisi status bukan posting baru).
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek
+     * @throws DomainException PROJECT_CLOSED
+     * @throws ModelNotFoundException Bila invoice/proyek tidak ada atau terarsip
+     */
+    public function transitionToPaidIfSettled(int $invoiceId, User $actor): bool
+    {
+        $invoice = $this->findInvoice($invoiceId);
+        $actorId = (int) $actor->getAuthIdentifier();
+
+        return $this->companyContext->runWith(
+            (int) $invoice->company_id,
+            $invoice->branch_id !== null ? (int) $invoice->branch_id : null,
+            $actorId,
+            function () use ($invoiceId, $actor, $actorId): bool {
+                return DB::transaction(function () use ($invoiceId, $actor, $actorId): bool {
+                    $locked = $this->lockInvoiceForWrite($invoiceId, $actor);
+
+                    if ($locked->status !== Invoice::STATUS_APPROVED) {
+                        return false;
+                    }
+
+                    $received = $this->receivedAmount($invoiceId);
+                    $net = bcadd((string) $locked->net_amount, '0', 2);
+
+                    if (bccomp($received, $net, 2) < 0) {
+                        return false;
+                    }
+
+                    try {
+                        $this->assertPaidGateSatisfied($locked);
+                    } catch (DomainException $e) {
+                        if (in_array($e->getMessage(), ['INVOICE_OPNAME_NOT_APPROVED', 'INVOICE_BA_REQUIRED', 'INVOICE_DOCUMENT_REQUIRED'], true)) {
+                            return false;
+                        }
+
+                        throw $e;
+                    }
+
+                    $beforeStatus = (string) $locked->status;
+                    $locked->status = Invoice::STATUS_PAID;
+                    $locked->suppressNextAuditLog();
+                    $locked->save();
+
+                    $this->writeAudit($locked, 'paid', ['status' => $beforeStatus], [
+                        'status' => Invoice::STATUS_PAID,
+                    ], $actorId);
+
+                    return true;
+                });
+            },
+        );
+    }
+
+    /**
      * Hitung baris kandidat termin dari angka terkunci (wajib
      * dipanggil di dalam DB::transaction penulis dengan proyek
      * sudah terkunci): untuk tiap RabItem yang punya progres
@@ -635,7 +1009,7 @@ class InvoiceService
      * prior_gross); tanpa tanggal, semua pemicu dihitung
      * (penjaga anti-dobel).
      */
-    private function bindingGrossForItem(int $projectId, int $itemId, ?string $triggerPeriodEnd, bool $strictBefore): string
+    private function bindingGrossForItem(int $projectId, int $itemId, ?string $triggerPeriodEnd, bool $strictBefore, ?int $excludeInvoiceId = null): string
     {
         $query = InvoiceLine::query()
             ->withoutGlobalScopes()
@@ -644,6 +1018,10 @@ class InvoiceService
             ->where('invoices.project_id', $projectId)
             ->whereIn('invoices.status', Invoice::BINDING_STATUSES)
             ->where('invoice_lines.rab_item_id', $itemId);
+
+        if ($excludeInvoiceId !== null) {
+            $query->where('invoice_lines.invoice_id', '!=', $excludeInvoiceId);
+        }
 
         if ($triggerPeriodEnd !== null && $strictBefore) {
             $query->join('opname_periods', 'opname_periods.id', '=', 'invoices.opname_period_id')
@@ -662,15 +1040,20 @@ class InvoiceService
     /**
      * Σ gross_amount header termin mengikat seluruh proyek.
      */
-    private function bindingHeaderGross(int $projectId): string
+    private function bindingHeaderGross(int $projectId, ?int $excludeInvoiceId = null): string
     {
         $total = '0.00';
-        $values = Invoice::query()
+        $query = Invoice::query()
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
             ->where('project_id', $projectId)
-            ->whereIn('status', Invoice::BINDING_STATUSES)
-            ->pluck('gross_amount');
+            ->whereIn('status', Invoice::BINDING_STATUSES);
+
+        if ($excludeInvoiceId !== null) {
+            $query->whereKeyNot($excludeInvoiceId);
+        }
+
+        $values = $query->pluck('gross_amount');
 
         foreach ($values as $value) {
             $total = bcadd($total, bcadd((string) $value, '0', 2), 2);
@@ -820,6 +1203,84 @@ class InvoiceService
         return $periodEnd instanceof DateTimeInterface
             ? $periodEnd->format('Y-m-d')
             : trim((string) $periodEnd);
+    }
+
+    /**
+     * Opname pemicu invoice wajib tetap Approved (dan
+     * se-proyek) pada pemeriksaan ulang submit/finalisasi.
+     *
+     * @throws DomainException INVOICE_OPNAME_NOT_APPROVED
+     * @throws ModelNotFoundException Bila opname terarsip/tidak ada
+     */
+    private function assertTriggerOpnameApproved(Invoice $invoice): void
+    {
+        $opname = $this->findOpname($invoice->opname_period_id);
+
+        if ((int) $opname->project_id !== (int) $invoice->project_id
+            || $opname->status !== OpnamePeriod::STATUS_APPROVED) {
+            throw new DomainException('INVOICE_OPNAME_NOT_APPROVED');
+        }
+    }
+
+    /**
+     * Penjaga kumulatif/kontrak terhadap baris TERSIMPAN invoice
+     * ini, mengecualikan invoice itu sendiri dari himpunan
+     * mengikat: per item Σ gross mengikat semua pemicu + gross
+     * tersimpan <= kumulatif Approved terbaru item (harga
+     * snapshot baris), dan Σ gross header mengikat + gross
+     * tersimpan <= `Contract::currentValue()` hidup (AMENDMENT
+     * Approved sesudah Draft menurunkan nilai kini). Dipakai
+     * read-only pra-alokasi dan di dalam transaksi terkunci.
+     *
+     * @throws DomainException INVOICE_CONTRACT_REQUIRED | INVOICE_GROSS_EXCEEDS_ELIGIBLE | INVOICE_EXCEEDS_CONTRACT_VALUE
+     */
+    private function assertStoredLinesWithinGuards(Invoice $invoice): void
+    {
+        $projectId = (int) $invoice->project_id;
+        $invoiceId = (int) $invoice->id;
+
+        $contract = $this->findContractForProject($projectId);
+
+        if ($contract === null) {
+            throw new DomainException('INVOICE_CONTRACT_REQUIRED');
+        }
+
+        $lines = InvoiceLine::query()
+            ->withoutGlobalScopes()
+            ->where('invoice_id', $invoiceId)
+            ->orderBy('id')
+            ->get();
+
+        foreach ($lines as $line) {
+            $itemId = (int) $line->rab_item_id;
+            $unitPrice = bcadd((string) $line->unit_price, '0', 2);
+            $bindingExcludingSelf = $this->bindingGrossForItem($projectId, $itemId, null, false, $invoiceId);
+            $latestEligibleAmount = $this->latestEligibleAmount($projectId, $itemId, $unitPrice);
+
+            if (bccomp(bcadd($bindingExcludingSelf, bcadd((string) $line->gross_amount, '0', 2), 2), $latestEligibleAmount, 2) > 0) {
+                throw new DomainException('INVOICE_GROSS_EXCEEDS_ELIGIBLE');
+            }
+        }
+
+        $bindingHeaderExcludingSelf = $this->bindingHeaderGross($projectId, $invoiceId);
+
+        if (bccomp(bcadd($bindingHeaderExcludingSelf, bcadd((string) $invoice->gross_amount, '0', 2), 2), $contract->currentValue(), 2) > 0) {
+            throw new DomainException('INVOICE_EXCEEDS_CONTRACT_VALUE');
+        }
+    }
+
+    /**
+     * Tanggal invoice sebagai DateTimeImmutable untuk
+     * `ensureOpen`/`next(at:)` (cast `date` pada model).
+     */
+    private function invoiceDateAt(Invoice $invoice): DateTimeImmutable
+    {
+        $date = $invoice->invoice_date;
+        $string = $date instanceof DateTimeInterface
+            ? $date->format('Y-m-d')
+            : trim((string) $date);
+
+        return new DateTimeImmutable($string);
     }
 
     /**
