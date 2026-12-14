@@ -96,10 +96,12 @@ use Illuminate\Validation\ValidationException;
  * terkunci) urutan pemeriksaan per entry persis kunci brief:
  * revisi tetap Approved (`RAB_REVISION_NOT_APPROVED`) ->
  * ProgressEvidenceService::assertGateSatisfied($entry) (backup,
- * during/after, before-bila-pertama — HANYA bukti foto/backup)
+ * during/after, before-bila-pertama, lalu gate mutu Tahap 6 di
+ * dalamnya: QC bila berflag, lab bila berflag, NCR Open tanpa
+ * syarat flag)
  * -> ShopDrawingService::assertWorkAllowed($entry->
- * rab_item_id) sebagai langkah pemanggil terpisah sesudah gate
- * bukti, Approved-only (`SHOP_DRAWING_NOT_APPROVED`; tidak
+ * rab_item_id) sebagai langkah pemanggil terpisah sesudah gate,
+ * Approved-only (`SHOP_DRAWING_NOT_APPROVED`; tidak
  * masuk kembali ke dalam assertGateSatisfied, ruling fix
  * Task 3) -> PeriodLockService::ensureOpen(..., progress_date)
  * -> reservasi volume kelompok. Reservasi submit memeriksa
@@ -355,7 +357,7 @@ class OpnamePeriodService
      * submitForApproval untuk cabang Submitted).
      *
      * @throws AuthorizationException Bila aktor di luar scope strict kelompok
-     * @throws DomainException PROJECT_CLOSED | OPNAME_PERIOD_NOT_SUBMITTABLE | OPNAME_PERIOD_EMPTY | RAB_REVISION_NOT_APPROVED | PROGRESS_BACKUP_REQUIRED | PROGRESS_PHOTO_DURING_REQUIRED | PROGRESS_PHOTO_AFTER_REQUIRED | PROGRESS_PHOTO_BEFORE_REQUIRED | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | PROGRESS_VOLUME_EXCEEDED | APPROVAL_CHAIN_NOT_CONFIGURED | APPROVAL_ALREADY_PENDING
+     * @throws DomainException PROJECT_CLOSED | OPNAME_PERIOD_NOT_SUBMITTABLE | OPNAME_PERIOD_EMPTY | RAB_REVISION_NOT_APPROVED | PROGRESS_BACKUP_REQUIRED | PROGRESS_PHOTO_DURING_REQUIRED | PROGRESS_PHOTO_AFTER_REQUIRED | PROGRESS_PHOTO_BEFORE_REQUIRED | QUALITY_INSPECTION_REJECTED | QUALITY_INSPECTION_REQUIRED | LAB_TEST_FAILED | LAB_TEST_REQUIRED | NONCONFORMANCE_OPEN | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | PROGRESS_VOLUME_EXCEEDED | APPROVAL_CHAIN_NOT_CONFIGURED | APPROVAL_ALREADY_PENDING
      * @throws ModelNotFoundException Bila kelompok/proyek tidak ada/terarsip
      */
     public function submitForApproval(int $opnamePeriodId, User $actor): ApprovalRequest
@@ -475,7 +477,9 @@ class OpnamePeriodService
 
     /**
      * Urutan gate submit per entry persis kunci brief: revisi
-     * tetap Approved -> bukti foto/backup (assertGateSatisfied)
+     * tetap Approved -> bukti foto/backup + gate mutu Tahap 6
+     * (assertGateSatisfied: QC, lab bila berflag, lalu NCR Open
+     * tanpa syarat flag)
      * -> shop drawing Approved-only (assertWorkAllowed, langkah
      * pemanggil terpisah) -> ensureOpen(progress_date).
      * Reservasi volume diperiksa pemanggil sesudah loop ini,
@@ -484,7 +488,7 @@ class OpnamePeriodService
      * @param  iterable<ProgressEntry>  $entries
      * @param  array<int, RabItem>  $lockedItems
      *
-     * @throws DomainException RAB_REVISION_NOT_APPROVED | PROGRESS_*_REQUIRED | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED
+     * @throws DomainException RAB_REVISION_NOT_APPROVED | PROGRESS_*_REQUIRED | QUALITY_INSPECTION_REJECTED | QUALITY_INSPECTION_REQUIRED | LAB_TEST_FAILED | LAB_TEST_REQUIRED | NONCONFORMANCE_OPEN | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED
      */
     private function assertEntryGatesForSubmit(iterable $entries, array $lockedItems, Project $project): void
     {

@@ -35,7 +35,9 @@ use Illuminate\Validation\ValidationException;
  * memeriksa ulang final persis submit Task 4 dalam transaksi
  * yang sama SEBELUM efek apa pun: per entry revisi induk RabItem
  * tetap Approved (`RAB_REVISION_NOT_APPROVED`) ->
- * ProgressEvidenceService::assertGateSatisfied (gate bukti saja)
+ * ProgressEvidenceService::assertGateSatisfied (gate bukti
+ * foto/backup + gate mutu Tahap 6 di dalamnya: QC bila
+ * berflag, lab bila berflag, NCR Open tanpa syarat flag)
  * -> ShopDrawingService::assertWorkAllowed langkah pemanggil
  * terpisah -> PeriodLockService::ensureOpen(progress_date)
  * (keputusan plan Tahap 5: ensureOpen pada posting termasuk
@@ -101,7 +103,7 @@ class OpnamePeriodApprovalService
      * Finalisasi approval: kelompok + entry menjadi Approved,
      * foto wajib Approved, laporan terkait terkunci kondisional.
      *
-     * @throws DomainException OPNAME_PERIOD_NOT_SUBMITTED | RAB_REVISION_NOT_APPROVED | PROGRESS_BACKUP_REQUIRED | PROGRESS_PHOTO_DURING_REQUIRED | PROGRESS_PHOTO_AFTER_REQUIRED | PROGRESS_PHOTO_BEFORE_REQUIRED | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | PROGRESS_VOLUME_EXCEEDED
+     * @throws DomainException OPNAME_PERIOD_NOT_SUBMITTED | RAB_REVISION_NOT_APPROVED | PROGRESS_BACKUP_REQUIRED | PROGRESS_PHOTO_DURING_REQUIRED | PROGRESS_PHOTO_AFTER_REQUIRED | PROGRESS_PHOTO_BEFORE_REQUIRED | QUALITY_INSPECTION_REJECTED | QUALITY_INSPECTION_REQUIRED | LAB_TEST_FAILED | LAB_TEST_REQUIRED | NONCONFORMANCE_OPEN | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | PROGRESS_VOLUME_EXCEEDED
      * @throws ModelNotFoundException Bila kelompok/proyek tidak ada/terarsip
      */
     public function markApprovedByApproval(ApprovalRequest $request, int $actorId): void
@@ -229,7 +231,9 @@ class OpnamePeriodApprovalService
 
     /**
      * Urutan gate final per entry persis kunci brief: revisi tetap
-     * Approved -> bukti foto/backup (assertGateSatisfied) -> shop
+     * Approved -> bukti foto/backup + gate mutu Tahap 6
+     * (assertGateSatisfied: QC, lab bila berflag, lalu NCR Open
+     * tanpa syarat flag) -> shop
      * drawing Approved-only (assertWorkAllowed) ->
      * ensureOpen(progress_date). Reservasi Approved + kelompok
      * diperiksa pemanggil sesudah loop ini, per item terkunci.
@@ -237,7 +241,7 @@ class OpnamePeriodApprovalService
      * @param  iterable<ProgressEntry>  $entries
      * @param  array<int, RabItem>  $lockedItems
      *
-     * @throws DomainException RAB_REVISION_NOT_APPROVED | PROGRESS_*_REQUIRED | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED
+     * @throws DomainException RAB_REVISION_NOT_APPROVED | PROGRESS_*_REQUIRED | QUALITY_INSPECTION_REJECTED | QUALITY_INSPECTION_REQUIRED | LAB_TEST_FAILED | LAB_TEST_REQUIRED | NONCONFORMANCE_OPEN | SHOP_DRAWING_NOT_APPROVED | PERIOD_CLOSED | PERIOD_NOT_DEFINED
      */
     private function assertEntryGatesForFinal(iterable $entries, array $lockedItems, Project $project): void
     {

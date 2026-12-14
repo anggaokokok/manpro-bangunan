@@ -5,12 +5,18 @@ namespace App\Domains\Field\Services;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Services\DocumentAttachmentService;
+use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Field\Models\DailyReport;
 use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
 use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Quality\Models\LabTest;
+use App\Domains\Quality\Models\QualityInspection;
+use App\Domains\Quality\Services\LabTestService;
+use App\Domains\Quality\Services\NonConformanceService;
+use App\Domains\Quality\Services\QualityInspectionService;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
@@ -68,23 +74,33 @@ use Illuminate\Validation\ValidationException;
  * pertama per RabItem (requiresBeforePhoto). Status yang
  * memenuhi gate adalah Submitted|Approved
  * (DocumentAttachmentService::usableForGate); Draft/Rejected/
- * Superseded tidak pernah cukup. assertGateSatisfied HANYA
- * memeriksa bukti foto/backup itu (brief Task 3 dikunci;
- * ruling fix round 1/5 menegaskan brief menang atas rasional
- * awal task ini) — gate shop drawing bukan bagian method ini
- * maupun attachEvidence: ia adalah langkah pemanggil terpisah
- * pada submit kelompok (Task 4) dan approval final (Task 5),
- * yang memanggil ShopDrawingService::assertWorkAllowed()
- * existing sendiri persis sesudah assertGateSatisfied.
+ * Superseded tidak pernah cukup. Sesudah bukti foto/backup,
+ * method ini menegakkan gate mutu Tahap 6 (QC, lab, NCR —
+ * lihat paragraf berikut). Gate shop drawing bukan bagian
+ * method ini maupun attachEvidence: ia tetap langkah pemanggil
+ * terpisah pada submit kelompok (Task 4) dan approval final
+ * (Task 5 Tahap 5), yang memanggil
+ * ShopDrawingService::assertWorkAllowed() existing sendiri
+ * persis sesudah assertGateSatisfied.
  *
- * Titik ekstensi Tahap 6 (lab/QC): assertGateSatisfied hari ini
- * hanya memeriksa bukti foto/backup.
- * Flag `requires_lab_test`/`requires_qc_inspection` pada RabItem
- * sengaja TIDAK dibaca di sini — entitas lab/QC belum lahir.
- * Tahap 6 menyisipkan pemeriksaan kondisionalnya di method ini
- * (sesudah pemeriksaan foto/backup, sesuai urutan yang dikunci
- * task pemiliknya); sampai saat itu method ini tidak mengklaim
- * menegakkan gate lab/QC.
+ * Gate mutu Tahap 6 di dalam assertGateSatisfied, sesudah
+ * pemeriksaan foto/backup: bila RabItem entry berflag
+ * `requires_qc_inspection`, hasil QualityInspectionService::
+ * gateResultForEntry menentukan (`Rejected` ->
+ * QUALITY_INSPECTION_REJECTED, null -> QUALITY_INSPECTION_
+ * REQUIRED); bila berflag `requires_lab_test`, hasil
+ * LabTestService::gateResultForEntry menentukan (`Fail` ->
+ * LAB_TEST_FAILED, null -> LAB_TEST_REQUIRED); lalu NCR Open
+ * (NonConformanceService::hasOpenForEntry) memblokir TANPA
+ * syarat flag. Method ini hanya MENGONSUMSI hasil ketiga
+ * service pemilik apa adanya — definisi covering, precedence
+ * (Rejected/Fail memblokir walau ada Accepted/Pass),
+ * Conditional yang tidak memenuhi, dan kewajiban bukti gate
+ * terenkode di masing-masing service pemilik, tidak diturunkan
+ * ulang di sini. Bila RabItem tidak ditemukan pemeriksaan flag
+ * dilewati tetapi pemeriksaan NCR tetap berjalan (jalur
+ * kanonis submit/final sudah mengunci item dan memeriksa
+ * revisi Approved lebih dulu).
  *
  * requiresBeforePhoto() dan assertGateSatisfied() adalah bacaan
  * murni tanpa parameter aktor (pengecualian pola gate
@@ -124,6 +140,9 @@ class ProgressEvidenceService
     public function __construct(
         private readonly DocumentAttachmentService $attachmentService,
         private readonly CompanyContext $companyContext,
+        private readonly QualityInspectionService $qualityInspectionService,
+        private readonly LabTestService $labTestService,
+        private readonly NonConformanceService $nonConformanceService,
     ) {}
 
     /**
@@ -236,20 +255,25 @@ class ProgressEvidenceService
     }
 
     /**
-     * Pemeriksaan gate baca §7.2 bukti foto/backup SAJA dengan
-     * urutan exception tetap: PROGRESS_BACKUP_REQUIRED ->
+     * Pemeriksaan gate baca §7.2 dengan urutan exception tetap:
+     * PROGRESS_BACKUP_REQUIRED ->
      * PROGRESS_PHOTO_DURING_REQUIRED ->
      * PROGRESS_PHOTO_AFTER_REQUIRED ->
      * PROGRESS_PHOTO_BEFORE_REQUIRED (hanya bila
-     * requiresBeforePhoto). Gate shop drawing TIDAK diperiksa
-     * di sini — pemanggil (submit Task 4 / approval Task 5)
+     * requiresBeforePhoto), lalu gate mutu Tahap 6 sesudahnya:
+     * QC (QUALITY_INSPECTION_REJECTED |
+     * QUALITY_INSPECTION_REQUIRED, hanya bila RabItem berflag
+     * requires_qc_inspection) -> lab (LAB_TEST_FAILED |
+     * LAB_TEST_REQUIRED, hanya bila berflag requires_lab_test)
+     * -> NCR Open (NONCONFORMANCE_OPEN, tanpa syarat flag).
+     * Definisi covering/precedence/bukti dikonsumsi apa adanya
+     * dari service pemilik (gateResultForEntry/hasOpenForEntry).
+     * Gate shop drawing TIDAK diperiksa di sini — pemanggil
+     * (submit Task 4 / approval Task 5)
      * memanggil ShopDrawingService::assertWorkAllowed()
-     * sendiri sesudah method ini. Titik ekstensi lab/QC
-     * Tahap 6 berada di method ini seusai pemeriksaan
-     * foto/backup (lihat docblock class) — flag lab/QC hari ini
-     * sengaja tidak dibaca dan tidak ditegakkan di sini.
+     * sendiri sesudah method ini.
      *
-     * @throws DomainException Kode gate di atas bila bukti tidak terpenuhi
+     * @throws DomainException Kode gate di atas bila bukti/hasil mutu tidak terpenuhi
      */
     public function assertGateSatisfied(ProgressEntry $entry): void
     {
@@ -270,10 +294,42 @@ class ProgressEvidenceService
             throw new DomainException('PROGRESS_PHOTO_BEFORE_REQUIRED');
         }
 
-        // Titik ekstensi Tahap 6 (lab/QC) yang dinamai eksplisit:
-        // pemeriksaan kondisional `requires_lab_test` /
-        // `requires_qc_inspection` akan disisipkan di sini kelak;
-        // hari ini flag itu tidak dibaca (bukan penegakan).
+        // Gate mutu Tahap 6 sesudah foto/backup, urutan QC ->
+        // Lab -> NCR persis Interfaces Task 4. RabItem dimuat
+        // tanpa global scope/trashed; bila tidak ditemukan
+        // pemeriksaan flag dilewati tetapi NCR tetap diperiksa.
+        $rabItem = RabItem::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->find($entry->rab_item_id);
+
+        if ($rabItem !== null && $rabItem->requires_qc_inspection) {
+            $qcResult = $this->qualityInspectionService->gateResultForEntry($entry);
+
+            if ($qcResult === QualityInspection::RESULT_REJECTED) {
+                throw new DomainException('QUALITY_INSPECTION_REJECTED');
+            }
+
+            if ($qcResult === null) {
+                throw new DomainException('QUALITY_INSPECTION_REQUIRED');
+            }
+        }
+
+        if ($rabItem !== null && $rabItem->requires_lab_test) {
+            $labResult = $this->labTestService->gateResultForEntry($entry);
+
+            if ($labResult === LabTest::RESULT_FAIL) {
+                throw new DomainException('LAB_TEST_FAILED');
+            }
+
+            if ($labResult === null) {
+                throw new DomainException('LAB_TEST_REQUIRED');
+            }
+        }
+
+        if ($this->nonConformanceService->hasOpenForEntry($entry)) {
+            throw new DomainException('NONCONFORMANCE_OPEN');
+        }
     }
 
     /**
