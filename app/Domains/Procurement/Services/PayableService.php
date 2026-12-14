@@ -63,7 +63,10 @@ use InvalidArgumentException;
  * `ensureOpen` pada tanggal sertifikasi SEBELUM tulis apa pun.
  * Satu transaksi: kunci header PO lalu seluruh baris PO
  * (`lockForUpdate`, urutan kunci yang sama dengan confirm agar
- * tidak deadlock), ulang scope/Closed/type/status dan guard
+ * tidak deadlock), ulang scope/Closed/type/status dan
+ * `ensureOpen` pada instance terkunci (pola dua-kali: fail-fast
+ * pra-transaksi dipertahankan, periode yang tertutup di
+ * jendelanya menolak sebelum penjumlahan kumulatif), lalu guard
  * kumulatif dari angka terkunci (certified_quantity + qty ini
  * <= quantity PO else
  * SUBCONTRACTOR_CERTIFIED_EXCEEDS_ORDERED_QUANTITY), naikkan
@@ -98,13 +101,51 @@ class PayableService
      * Tidak memeriksa periode ulang (confirm sudah memeriksa
      * pada received_date yang sama).
      *
-     * @throws ModelNotFoundException Bila baris PO/PO/penerimaan asal tidak ada/terarsip
+     * Guard internal fail-closed (hardening Tahap 8) pada record
+     * yang dimuat ulang di sini, sebelum Payable ditulis: aktor
+     * strict terhadap PO, proyek pemilik tidak Closed, PO bertipe
+     * material, penerimaan berstatus Confirmed dan milik PO itu
+     * (baris PO-nya baris PO header penerimaan), status PO
+     * Issued/Completed, dan qty baris > 0 skala 4. Pada jalur
+     * confirm seluruh guard lolos oleh konstruksi transaksi
+     * confirm (status GR sudah Confirmed tersimpan sebelum
+     * panggilan per baris, PO Issued, aktor sudah strict, proyek
+     * sudah tidak Closed); panggilan langsung di luar confirm
+     * ditolak domain, bukan menulis hutang parsial.
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict PO
+     * @throws DomainException PROJECT_CLOSED | PAYABLE_REQUIRES_MATERIAL_PURCHASE_ORDER | PAYABLE_GOODS_RECEIPT_NOT_CONFIRMED | GOODS_RECEIPT_LINE_OUT_OF_SCOPE | PURCHASE_ORDER_NOT_ISSUED | PAYABLE_QUANTITY_INVALID
+     * @throws ModelNotFoundException Bila baris PO/PO/penerimaan/proyek asal tidak ada/terarsip
      */
     public function recordForGoodsReceiptLine(GoodsReceiptLine $line, User $actor): Payable
     {
         $purchaseOrderLine = $this->findPurchaseOrderLine((int) $line->purchase_order_line_id);
         $purchaseOrder = $this->findPurchaseOrder((int) $purchaseOrderLine->purchase_order_id);
         $goodsReceipt = $this->findGoodsReceipt((int) $line->goods_receipt_id);
+
+        $this->assertWithinStrictScope($actor, $purchaseOrder);
+        $this->assertProjectNotClosed($this->findProject((int) $purchaseOrder->project_id));
+
+        if ($purchaseOrder->type !== PurchaseOrder::TYPE_MATERIAL) {
+            throw new DomainException('PAYABLE_REQUIRES_MATERIAL_PURCHASE_ORDER');
+        }
+
+        if ($goodsReceipt->status !== GoodsReceipt::STATUS_CONFIRMED) {
+            throw new DomainException('PAYABLE_GOODS_RECEIPT_NOT_CONFIRMED');
+        }
+
+        if ((int) $goodsReceipt->purchase_order_id !== (int) $purchaseOrder->id) {
+            throw new DomainException('GOODS_RECEIPT_LINE_OUT_OF_SCOPE');
+        }
+
+        if ($purchaseOrder->status !== PurchaseOrder::STATUS_ISSUED
+            && $purchaseOrder->status !== PurchaseOrder::STATUS_COMPLETED) {
+            throw new DomainException('PURCHASE_ORDER_NOT_ISSUED');
+        }
+
+        if (bccomp(bcadd((string) $line->quantity, '0', 4), '0', 4) <= 0) {
+            throw new DomainException('PAYABLE_QUANTITY_INVALID');
+        }
 
         $payableDate = $goodsReceipt->received_date instanceof DateTimeInterface
             ? $goodsReceipt->received_date->format('Y-m-d')
@@ -190,6 +231,18 @@ class PayableService
                     $this->assertProjectNotClosed($this->findProject((int) $lockedPurchaseOrder->project_id));
                     $this->assertSubcontractorPurchaseOrder($lockedPurchaseOrder);
                     $this->assertCertifiableStatus($lockedPurchaseOrder);
+
+                    // Pemeriksaan ulang periode di dalam kunci
+                    // (pola dua-kali): periode yang tertutup di
+                    // jendela sesudah fail-fast pra-transaksi
+                    // menolak di sini, sebelum penjumlahan
+                    // kumulatif dan tulisan apa pun.
+                    $this->periodLockService->ensureOpen(
+                        (int) $lockedPurchaseOrder->company_id,
+                        $lockedPurchaseOrder->branch_id !== null ? (int) $lockedPurchaseOrder->branch_id : null,
+                        (int) $lockedPurchaseOrder->project_id,
+                        new DateTimeImmutable((string) $payableDate),
+                    );
 
                     $cumulative = bcadd((string) $lockedLine->certified_quantity, $quantity, 4);
 

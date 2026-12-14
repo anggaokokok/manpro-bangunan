@@ -58,7 +58,11 @@ use Illuminate\Validation\ValidationException;
  * pada instance terkunci, lalu reservasi + kandidat dibandingkan
  * dengan volume RabItem lewat bccomp skala 4
  * (`PROGRESS_VOLUME_EXCEEDED`) sebelum tulis apa pun. Pada
- * updateDraft entry sendiri dikecualikan dari reservasi.
+ * updateDraft entry sendiri dikecualikan dari reservasi, dan
+ * urutan kuncinya disamakan ke urutan kanonis final opname:
+ * entry -> RabItem lama+baru terurut id -> laporan hasil
+ * resolusi (create tetap RabItem -> laporan, subset konsisten
+ * karena belum ada entry untuk dikunci).
  * Pemeriksaan ulang dengan definisi yang sama berjalan pada
  * submit kelompok (Task 4) dan approval final (Task 5).
  *
@@ -192,10 +196,31 @@ class ProgressEntryService
             (int) $actor->getAuthIdentifier(),
             function () use ($progressEntryId, $actor, $resolved, $project): ProgressEntry {
                 return DB::transaction(function () use ($progressEntryId, $actor, $resolved, $project): ProgressEntry {
-                    // Urutan kunci konsisten dengan create:
-                    // RabItem -> entry -> laporan.
-                    $lockedItem = $this->lockRabItem((int) $resolved['item']->id);
+                    // Urutan kunci kanonis final opname (bukan lagi
+                    // urutan create RabItem -> entry -> laporan):
+                    // entry -> seluruh RabItem berbeda yang disentuh
+                    // entry tersimpan lama dan item hasil resolusi
+                    // baru, terurut id naik -> laporan hasil resolusi.
+                    // Relatif entry < RabItem sama dengan finalisasi
+                    // opname (kelompok -> entry -> RabItem -> laporan);
+                    // create tetap item -> laporan sebagai subset yang
+                    // konsisten karena belum ada entry untuk dikunci.
                     $lockedEntry = $this->lockProgressEntry($progressEntryId);
+
+                    $itemIdsToLock = [
+                        (int) $lockedEntry->rab_item_id,
+                        (int) $resolved['item']->id,
+                    ];
+                    $itemIdsToLock = array_values(array_unique($itemIdsToLock));
+                    sort($itemIdsToLock, SORT_NUMERIC);
+
+                    $lockedItems = [];
+
+                    foreach ($itemIdsToLock as $itemIdToLock) {
+                        $lockedItems[$itemIdToLock] = $this->lockRabItem($itemIdToLock);
+                    }
+
+                    $lockedItem = $lockedItems[(int) $resolved['item']->id];
                     $lockedReport = $this->lockDailyReport((int) $resolved['report']->id);
                     $this->recheckLockedState($actor, $lockedItem, $lockedReport, $lockedEntry);
                     $this->assertVolumeNotExceeded($lockedItem, $resolved['period_volume'], (int) $lockedEntry->id);

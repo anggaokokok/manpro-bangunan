@@ -14,6 +14,7 @@ use App\Domains\Platform\Support\AssertsProjectNotClosed;
 use App\Domains\Platform\Support\CompanyContext;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
@@ -95,7 +96,13 @@ use Illuminate\Validation\ValidationException;
  * sama-sama lolos cek status (audit ganda, received_by tertimpa,
  * baris menyelip sesudah Sent, duplikat menjadi QueryException).
  * Baris line pada removeLine juga dimuat di dalam transaksi
- * terkunci header yang sama.
+ * terkunci header yang sama. Khusus send, seluruh attachment
+ * berbeda yang dirujuk baris ikut dikunci terurut id naik sesudah
+ * header (urutan kanonis header -> attachment; transisi attachment
+ * lewat service pemiliknya hanya mengunci attachment itu sendiri,
+ * tidak pernah header transmittal, sehingga tidak ada urutan
+ * terbalik terhadap jalur itu) dan gerbang otoritatif berjalan
+ * pada instance terkunci tersebut.
  *
  * Proyek Closed read-only: assertProjectNotClosed di setiap
  * titik masuk mutasi (create sebelum alokasi nomor; addLine,
@@ -350,10 +357,15 @@ class DocumentTransmittalService
                 throw new DomainException('TRANSMITTAL_NO_LINES');
             }
 
-            // Gerbang attachment otoritatif pada instance terkunci:
-            // perubahan status attachment sesudah fast-fail di atas
-            // (mis. Submitted -> Rejected) tetap terlihat di sini.
-            $this->assertAllLinesGateUsable($locked);
+            // Kunci seluruh attachment baris terurut id naik
+            // sesudah header terkunci (urutan kanonis
+            // header -> attachment), lalu gerbang otoritatif pada
+            // instance terkunci itu: perubahan status attachment
+            // sesudah fast-fail di atas (mis. Submitted ->
+            // Rejected) tetap terlihat di sini dan tidak dapat
+            // berubah lagi selama transaksi ini berjalan.
+            $lockedAttachments = $this->lockLineAttachments($locked);
+            $this->assertAllLinesGateUsable($locked, $lockedAttachments);
 
             $beforeStatus = (string) $locked->status;
 
@@ -597,6 +609,21 @@ class DocumentTransmittalService
     }
 
     /**
+     * Baris transmittal yang belum terarsip, terurut id.
+     *
+     * @return Collection<int, DocumentTransmittalLine>
+     */
+    private function transmittalLines(DocumentTransmittal $transmittal): Collection
+    {
+        return DocumentTransmittalLine::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->where('document_transmittal_id', (int) $transmittal->id)
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
      * Gerbang SEND: setiap attachment yang dirujuk baris
      * transmittal wajib Submitted/Approved (satisfiesGate).
      * Attachment dimuat ulang per baris tanpa global scope lewat
@@ -605,28 +632,84 @@ class DocumentTransmittalService
      * sebagai ModelNotFoundException, bukan lolos diam-diam).
      *
      * Dipanggil dua kali oleh send(): fast-fail sebelum transaksi
-     * dan otoritatif pada instance terkunci di dalam transaksi,
-     * sehingga perubahan status di antara cek-kirim tidak lolos.
+     * (pemuatan tanpa kunci existing) dan otoritatif pada instance
+     * terkunci di dalam transaksi ($lockedAttachments dari
+     * lockLineAttachments), sehingga perubahan status di antara
+     * cek-kirim tidak lolos dan tidak dapat berubah sesudahnya
+     * selama transaksi berjalan.
+     *
+     * @param  ?array<int, DocumentAttachment>  $lockedAttachments  Peta attachment terkunci per id; null mempertahankan pemuatan tanpa kunci (jalur fast-fail)
      *
      * @throws DomainException TRANSMITTAL_ATTACHMENT_NOT_USABLE
      * @throws ModelNotFoundException Bila attachment baris tidak ada/terarsip
      */
-    private function assertAllLinesGateUsable(DocumentTransmittal $transmittal): void
+    private function assertAllLinesGateUsable(DocumentTransmittal $transmittal, ?array $lockedAttachments = null): void
     {
-        $lines = DocumentTransmittalLine::query()
-            ->withoutGlobalScopes()
-            ->whereNull('deleted_at')
-            ->where('document_transmittal_id', (int) $transmittal->id)
-            ->orderBy('id')
-            ->get();
+        foreach ($this->transmittalLines($transmittal) as $line) {
+            $attachmentId = (int) $line->document_attachment_id;
 
-        foreach ($lines as $line) {
-            $attachment = $this->findAttachmentForLine((int) $line->document_attachment_id);
+            if ($lockedAttachments !== null) {
+                $attachment = $lockedAttachments[$attachmentId] ?? null;
+
+                if ($attachment === null) {
+                    // Peta terkunci dibangun dari baris yang sama
+                    // dalam transaksi yang sama; ketiadaan berarti
+                    // attachment hilang/terarsip -> fail-closed
+                    // ModelNotFoundException (pola findAttachmentForLine).
+                    throw new ModelNotFoundException(
+                        "Attachment baris transmittal {$attachmentId} tidak ditemukan.",
+                    );
+                }
+            } else {
+                $attachment = $this->findAttachmentForLine($attachmentId);
+            }
 
             if (! $this->attachmentService->satisfiesGate($attachment)) {
                 throw new DomainException('TRANSMITTAL_ATTACHMENT_NOT_USABLE');
             }
         }
+    }
+
+    /**
+     * Kunci seluruh attachment berbeda yang dirujuk baris
+     * transmittal ini, terurut document_attachment_id naik (urutan
+     * kanonis header transmittal -> attachment). Wajib dipanggil
+     * di dalam DB::transaction sesudah header terkunci; pola
+     * DocumentAttachmentService::lockAttachment existing persis
+     * (withoutGlobalScopes + lockForUpdate + findOrFail):
+     * attachment yang hilang tetap ModelNotFoundException
+     * fail-closed. Tabel document_attachments tidak memakai
+     * soft-delete (tidak ada kolom deleted_at), jadi tidak ada
+     * filter whereNull deleted_at di sini.
+     *
+     * @return array<int, DocumentAttachment>
+     *
+     * @throws ModelNotFoundException Bila attachment baris hilang
+     */
+    private function lockLineAttachments(DocumentTransmittal $transmittal): array
+    {
+        $seenIds = [];
+
+        foreach ($this->transmittalLines($transmittal) as $line) {
+            $seenIds[(int) $line->document_attachment_id] = true;
+        }
+
+        $attachmentIds = array_keys($seenIds);
+        sort($attachmentIds, SORT_NUMERIC);
+
+        $locked = [];
+
+        foreach ($attachmentIds as $attachmentId) {
+            /** @var DocumentAttachment $attachment */
+            $attachment = DocumentAttachment::query()
+                ->withoutGlobalScopes()
+                ->lockForUpdate()
+                ->findOrFail($attachmentId);
+
+            $locked[$attachmentId] = $attachment;
+        }
+
+        return $locked;
     }
 
     private function findTransmittal(int $transmittalId): DocumentTransmittal
