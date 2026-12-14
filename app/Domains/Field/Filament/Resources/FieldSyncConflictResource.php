@@ -7,6 +7,7 @@ use App\Domains\Field\Filament\Resources\Pages\ViewFieldSyncConflict;
 use App\Domains\Field\Models\FieldSyncConflict;
 use App\Domains\Field\Services\FieldSyncService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
@@ -15,11 +16,13 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use UnitEnum;
 
 /**
  * Resource antrean konflik sinkronisasi offline: list/view
@@ -46,6 +49,12 @@ class FieldSyncConflictResource extends Resource
     protected static ?string $modelLabel = 'konflik sinkronisasi';
 
     protected static ?string $pluralModelLabel = 'konflik sinkronisasi';
+
+    protected static string|UnitEnum|null $navigationGroup = 'Lapangan & Progres';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedExclamationTriangle;
+
+    protected static ?int $navigationSort = 4;
 
     public static function getEloquentQuery(): Builder
     {

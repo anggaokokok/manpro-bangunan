@@ -8,19 +8,22 @@ use App\Domains\Master\Filament\Resources\Pages\ListSuppliers;
 use App\Domains\Master\Models\Supplier;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Support\CompanyScopedUniqueRule;
+use BackedEnum;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
-use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 /**
  * Resource master Supplier: CRUD digerbang permission master.* lewat
@@ -34,6 +37,12 @@ use Illuminate\Database\Eloquent\Builder;
 class SupplierResource extends Resource
 {
     protected static ?string $model = Supplier::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Master Data';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedShoppingBag;
+
+    protected static ?int $navigationSort = 2;
 
     public static function getEloquentQuery(): Builder
     {

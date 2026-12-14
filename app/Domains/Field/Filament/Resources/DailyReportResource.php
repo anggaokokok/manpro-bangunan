@@ -12,6 +12,7 @@ use App\Domains\Master\Models\Equipment;
 use App\Domains\Master\Models\Subcontractor;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Models\Worker;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -26,12 +27,14 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource laporan harian: catatan lapangan satu proyek satu
@@ -65,6 +68,12 @@ use Illuminate\Validation\ValidationException;
 class DailyReportResource extends Resource
 {
     protected static ?string $model = DailyReport::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Lapangan & Progres';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedClipboardDocument;
+
+    protected static ?int $navigationSort = 1;
 
     public static function getEloquentQuery(): Builder
     {

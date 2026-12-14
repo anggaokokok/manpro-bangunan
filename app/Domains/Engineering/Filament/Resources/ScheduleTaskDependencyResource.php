@@ -7,6 +7,7 @@ use App\Domains\Engineering\Filament\Resources\Pages\ListScheduleTaskDependencie
 use App\Domains\Engineering\Models\ScheduleTaskDependency;
 use App\Domains\Engineering\Services\ScheduleService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
@@ -15,11 +16,13 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource dependensi task: pembuatan digerbang permission
@@ -43,6 +46,12 @@ use Illuminate\Validation\ValidationException;
 class ScheduleTaskDependencyResource extends Resource
 {
     protected static ?string $model = ScheduleTaskDependency::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedLink;
+
+    protected static ?int $navigationSort = 5;
 
     public static function getEloquentQuery(): Builder
     {

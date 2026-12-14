@@ -7,6 +7,7 @@ use App\Domains\Platform\Numbering\Filament\Resources\Pages\CreateDocumentNumber
 use App\Domains\Platform\Numbering\Filament\Resources\Pages\EditDocumentNumberTemplate;
 use App\Domains\Platform\Numbering\Filament\Resources\Pages\ListDocumentNumberTemplates;
 use App\Domains\Platform\Numbering\Models\DocumentNumberTemplate;
+use BackedEnum;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -15,14 +16,22 @@ use Filament\Forms\Components\Toggle;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 class DocumentNumberTemplateResource extends Resource
 {
     protected static ?string $model = DocumentNumberTemplate::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Platform & Sistem';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedHashtag;
+
+    protected static ?int $navigationSort = 9;
 
     /**
      * Daftar mengikuti predikat scope yang sama dengan

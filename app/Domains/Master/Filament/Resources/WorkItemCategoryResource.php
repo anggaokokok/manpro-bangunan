@@ -5,9 +5,10 @@ namespace App\Domains\Master\Filament\Resources;
 use App\Domains\Master\Filament\Resources\Pages\CreateWorkItemCategory;
 use App\Domains\Master\Filament\Resources\Pages\EditWorkItemCategory;
 use App\Domains\Master\Filament\Resources\Pages\ListWorkItemCategories;
-use App\Domains\Master\Models\WorkItemCategory;
 use App\Domains\Master\Models\User;
+use App\Domains\Master\Models\WorkItemCategory;
 use App\Domains\Platform\Support\CompanyScopedUniqueRule;
+use BackedEnum;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
@@ -16,10 +17,12 @@ use Filament\Forms\Components\Toggle;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 /**
  * Resource master WorkItemCategory: CRUD digerbang permission
@@ -30,6 +33,12 @@ use Illuminate\Database\Eloquent\Builder;
 class WorkItemCategoryResource extends Resource
 {
     protected static ?string $model = WorkItemCategory::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Master Data';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedRectangleStack;
+
+    protected static ?int $navigationSort = 9;
 
     public static function getEloquentQuery(): Builder
     {

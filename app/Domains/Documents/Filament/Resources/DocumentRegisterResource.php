@@ -6,6 +6,7 @@ use App\Domains\Documents\Filament\Resources\Pages\ListDocumentRegister;
 use App\Domains\Documents\Filament\Resources\Pages\ViewDocumentRegister;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
@@ -15,6 +16,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
@@ -22,6 +24,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Storage;
+use UnitEnum;
 
 /**
  * Register dokumen proyek: proyeksi baca murni atas tabel
@@ -49,6 +52,18 @@ use Illuminate\Support\Facades\Storage;
 class DocumentRegisterResource extends Resource
 {
     protected static ?string $model = DocumentAttachment::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Dokumen & Korespondensi';
+
+    protected static ?string $navigationLabel = 'Register Dokumen';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedClipboardDocumentList;
+
+    protected static ?int $navigationSort = 2;
+
+    protected static ?string $modelLabel = 'Register Dokumen';
+
+    protected static ?string $pluralModelLabel = 'Register Dokumen';
 
     /**
      * Query register: proyeksi baca per proyek dengan filter

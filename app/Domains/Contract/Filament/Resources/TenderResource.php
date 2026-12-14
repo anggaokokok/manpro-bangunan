@@ -11,6 +11,7 @@ use App\Domains\Contract\Services\TenderService;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Currency\Services\CurrencyService;
 use App\Domains\Platform\Support\CompanyScopedUniqueRule;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
@@ -24,11 +25,13 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource tender: digerbang permission contract.tenders.* lewat
@@ -48,6 +51,12 @@ use Illuminate\Validation\ValidationException;
 class TenderResource extends Resource
 {
     protected static ?string $model = Tender::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Proyek & Kontrak';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedMegaphone;
+
+    protected static ?int $navigationSort = 4;
 
     public static function getEloquentQuery(): Builder
     {

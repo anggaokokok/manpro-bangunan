@@ -7,6 +7,7 @@ use App\Domains\Finance\Services\BudgetActualService;
 use App\Domains\Master\Models\User;
 use App\Domains\Reports\Exports\BudgetActualExport;
 use App\Domains\Reports\Services\ReportExportService;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
@@ -14,10 +15,12 @@ use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Maatwebsite\Excel\Facades\Excel;
+use UnitEnum;
 
 /**
  * Halaman baca budget vs actual per RabItem dan overhead
@@ -37,6 +40,14 @@ class BudgetActualPage extends Page
     protected string $view = 'filament.finance.budget-actual';
 
     protected static ?string $slug = 'budget-actual';
+
+    protected static string|UnitEnum|null $navigationGroup = 'Laporan & Analisis';
+
+    protected static ?string $navigationLabel = 'Budget vs Aktual';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedPresentationChartBar;
+
+    protected static ?int $navigationSort = 1;
 
     /**
      * State form: ['project_id' => int|string|null].

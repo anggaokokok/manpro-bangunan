@@ -12,6 +12,7 @@ use App\Domains\Quality\Filament\Resources\Pages\ListQualityInspections;
 use App\Domains\Quality\Filament\Resources\Pages\ViewQualityInspection;
 use App\Domains\Quality\Models\QualityInspection;
 use App\Domains\Quality\Services\QualityInspectionService;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -28,12 +29,14 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource inspeksi mutu QC: pemeriksaan RFI/checklist atas satu
@@ -65,6 +68,12 @@ use Illuminate\Validation\ValidationException;
 class QualityInspectionResource extends Resource
 {
     protected static ?string $model = QualityInspection::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Mutu, K3 & SDM';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedEye;
+
+    protected static ?int $navigationSort = 2;
 
     public static function getEloquentQuery(): Builder
     {

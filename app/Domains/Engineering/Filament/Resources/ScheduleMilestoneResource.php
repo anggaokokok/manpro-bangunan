@@ -7,6 +7,7 @@ use App\Domains\Engineering\Filament\Resources\Pages\CreateScheduleMilestone;
 use App\Domains\Engineering\Filament\Resources\Pages\ListScheduleMilestones;
 use App\Domains\Engineering\Models\ScheduleMilestone;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\DeleteAction;
 use Filament\Forms\Components\DatePicker;
@@ -16,10 +17,12 @@ use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource milestone jadwal: pembuatan digerbang permission
@@ -38,6 +41,12 @@ use Illuminate\Validation\ValidationException;
 class ScheduleMilestoneResource extends Resource
 {
     protected static ?string $model = ScheduleMilestone::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedFlag;
+
+    protected static ?int $navigationSort = 4;
 
     public static function getEloquentQuery(): Builder
     {

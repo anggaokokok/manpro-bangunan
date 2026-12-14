@@ -14,6 +14,7 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use App\Domains\Reports\Exports\InvoiceExport;
 use App\Domains\Reports\Services\ReportExportService;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -28,6 +29,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -36,6 +38,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
+use UnitEnum;
 
 /**
  * Resource termin (invoice): create Draft dari opname Approved
@@ -63,6 +66,12 @@ use Maatwebsite\Excel\Facades\Excel;
 class InvoiceResource extends Resource
 {
     protected static ?string $model = Invoice::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Keuangan';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedReceiptPercent;
+
+    protected static ?int $navigationSort = 3;
 
     public static function getEloquentQuery(): Builder
     {

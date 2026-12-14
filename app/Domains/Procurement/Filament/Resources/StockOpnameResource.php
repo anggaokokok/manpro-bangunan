@@ -11,6 +11,7 @@ use App\Domains\Procurement\Filament\Resources\Pages\EditStockOpname;
 use App\Domains\Procurement\Filament\Resources\Pages\ListStockOpnames;
 use App\Domains\Procurement\Filament\Resources\Pages\ViewStockOpname;
 use App\Domains\Procurement\Models\StockOpname;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
@@ -24,11 +25,13 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource opname gudang: opname Draft per proyek (select proyek
@@ -50,6 +53,12 @@ use Illuminate\Validation\ValidationException;
 class StockOpnameResource extends Resource
 {
     protected static ?string $model = StockOpname::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Pengadaan & Gudang';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedMagnifyingGlass;
+
+    protected static ?int $navigationSort = 6;
 
     public static function getEloquentQuery(): Builder
     {

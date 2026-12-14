@@ -7,6 +7,7 @@ use App\Domains\Platform\Approvals\Filament\Resources\Pages\CreateApprovalDelega
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\EditApprovalDelegation;
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\ListApprovalDelegations;
 use App\Domains\Platform\Approvals\Models\ApprovalDelegation;
+use BackedEnum;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\DateTimePicker;
@@ -15,10 +16,12 @@ use Filament\Forms\Components\Toggle;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 /**
  * Resource delegasi dasar: pembuatan berjalan lewat
@@ -30,6 +33,12 @@ use Illuminate\Database\Eloquent\Builder;
 class ApprovalDelegationResource extends Resource
 {
     protected static ?string $model = ApprovalDelegation::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Platform & Sistem';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedUserPlus;
+
+    protected static ?int $navigationSort = 7;
 
     /**
      * Daftar mengikuti ApprovalDelegationPolicy (fix round 1/5):

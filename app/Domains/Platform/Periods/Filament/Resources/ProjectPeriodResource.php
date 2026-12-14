@@ -8,6 +8,7 @@ use App\Domains\Platform\Periods\Filament\Resources\Pages\EditProjectPeriod;
 use App\Domains\Platform\Periods\Filament\Resources\Pages\ListProjectPeriods;
 use App\Domains\Platform\Periods\Models\ProjectPeriod;
 use App\Domains\Platform\Periods\Services\PeriodLockService;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
@@ -19,9 +20,11 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 /**
  * Resource periode: CRUD definisi periode digerbang
@@ -34,6 +37,12 @@ use Illuminate\Database\Eloquent\Builder;
 class ProjectPeriodResource extends Resource
 {
     protected static ?string $model = ProjectPeriod::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Platform & Sistem';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCalendarDays;
+
+    protected static ?int $navigationSort = 10;
 
     /**
      * Daftar mengikuti predikat ChecksCompanyBranch yang sama dengan

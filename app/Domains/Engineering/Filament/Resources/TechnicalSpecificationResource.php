@@ -12,6 +12,7 @@ use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Engineering\Services\TechnicalSpecificationService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
@@ -23,6 +24,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -30,6 +32,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource spesifikasi teknis: model DocumentAttachment yang
@@ -61,6 +64,18 @@ use Illuminate\Validation\ValidationException;
 class TechnicalSpecificationResource extends Resource
 {
     protected static ?string $model = DocumentAttachment::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static ?string $navigationLabel = 'Spesifikasi Teknis';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedDocumentText;
+
+    protected static ?int $navigationSort = 9;
+
+    protected static ?string $modelLabel = 'Spesifikasi Teknis';
+
+    protected static ?string $pluralModelLabel = 'Spesifikasi Teknis';
 
     public static function getEloquentQuery(): Builder
     {

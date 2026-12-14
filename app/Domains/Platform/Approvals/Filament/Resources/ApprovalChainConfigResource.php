@@ -8,6 +8,7 @@ use App\Domains\Platform\Approvals\Filament\Resources\Pages\CreateApprovalChainC
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\EditApprovalChainConfig;
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\ListApprovalChainConfigs;
 use App\Domains\Platform\Approvals\Models\ApprovalChainConfig;
+use BackedEnum;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Repeater;
@@ -17,10 +18,12 @@ use Filament\Forms\Components\Toggle;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 /**
  * Resource konfigurasi rantai persetujuan per company/branch/
@@ -31,6 +34,12 @@ use Illuminate\Database\Eloquent\Builder;
 class ApprovalChainConfigResource extends Resource
 {
     protected static ?string $model = ApprovalChainConfig::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Platform & Sistem';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedAdjustmentsHorizontal;
+
+    protected static ?int $navigationSort = 6;
 
     /**
      * Daftar mengikuti predikat ChecksCompanyBranch yang sama dengan

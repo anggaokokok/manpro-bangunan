@@ -9,6 +9,7 @@ use App\Domains\Procurement\Filament\Resources\Pages\ViewPayable;
 use App\Domains\Procurement\Models\Payable;
 use App\Domains\Reports\Exports\PayableExport;
 use App\Domains\Reports\Services\ReportExportService;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -21,6 +22,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -29,6 +31,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
+use UnitEnum;
 
 /**
  * Resource hutang: daftar/view sebagai proyeksi baca atas
@@ -54,6 +57,12 @@ use Maatwebsite\Excel\Facades\Excel;
 class PayableResource extends Resource
 {
     protected static ?string $model = Payable::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Keuangan';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCreditCard;
+
+    protected static ?int $navigationSort = 1;
 
     public static function getEloquentQuery(): Builder
     {

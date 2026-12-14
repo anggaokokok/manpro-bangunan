@@ -12,6 +12,7 @@ use App\Domains\Procurement\Filament\Resources\Pages\ViewMaterialApproval;
 use App\Domains\Procurement\Models\MaterialApproval;
 use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Models\PurchaseRequestLine;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
@@ -22,11 +23,13 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource submittal material: pengajuan material untuk satu proyek
@@ -51,6 +54,12 @@ use Illuminate\Validation\ValidationException;
 class MaterialApprovalResource extends Resource
 {
     protected static ?string $model = MaterialApproval::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Pengadaan & Gudang';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCheckBadge;
+
+    protected static ?int $navigationSort = 2;
 
     public static function getEloquentQuery(): Builder
     {

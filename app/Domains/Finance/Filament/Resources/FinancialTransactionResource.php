@@ -13,6 +13,7 @@ use App\Domains\Notifications\Services\AccountingExportService;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Reports\Exports\FinancialTransactionExport;
 use App\Domains\Reports\Services\ReportExportService;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -27,6 +28,7 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -35,6 +37,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
+use UnitEnum;
 
 /**
  * Resource ledger kas: daftar/view baris kas dan halaman
@@ -64,6 +67,12 @@ use Maatwebsite\Excel\Facades\Excel;
 class FinancialTransactionResource extends Resource
 {
     protected static ?string $model = FinancialTransaction::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Keuangan';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedBookOpen;
+
+    protected static ?int $navigationSort = 2;
 
     public static function getEloquentQuery(): Builder
     {

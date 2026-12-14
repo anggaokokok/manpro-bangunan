@@ -6,16 +6,19 @@ use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Filament\Resources\Pages\ListAuditLogs;
 use App\Domains\Platform\Audit\Filament\Resources\Pages\ViewAuditLog;
 use App\Domains\Platform\Audit\Models\AuditLog;
+use BackedEnum;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use UnitEnum;
 
 /**
  * Resource view-only: AuditLog append-only sehingga tidak ada jalur
@@ -26,6 +29,12 @@ use Illuminate\Database\Eloquent\Model;
 class AuditLogResource extends Resource
 {
     protected static ?string $model = AuditLog::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Platform & Sistem';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedListBullet;
+
+    protected static ?int $navigationSort = 8;
 
     /**
      * Daftar mengikuti predikat scope yang sama dengan AuditLogPolicy::view:

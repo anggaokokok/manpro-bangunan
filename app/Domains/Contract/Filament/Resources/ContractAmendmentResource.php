@@ -9,6 +9,7 @@ use App\Domains\Contract\Services\ContractAmendmentService;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DatePicker;
@@ -19,11 +20,13 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource adendum kontrak (VO): pembuatan lewat
@@ -57,6 +60,12 @@ use Illuminate\Validation\ValidationException;
 class ContractAmendmentResource extends Resource
 {
     protected static ?string $model = ContractAmendment::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Proyek & Kontrak';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedDocumentPlus;
+
+    protected static ?int $navigationSort = 3;
 
     public static function getEloquentQuery(): Builder
     {

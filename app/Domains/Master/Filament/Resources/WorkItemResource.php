@@ -8,20 +8,23 @@ use App\Domains\Master\Filament\Resources\Pages\ListWorkItems;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Models\WorkItem;
 use App\Domains\Platform\Support\CompanyScopedUniqueRule;
+use BackedEnum;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
-use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 /**
  * Resource master WorkItem: template item pekerjaan di luar proyek.
@@ -36,6 +39,12 @@ use Illuminate\Database\Eloquent\Builder;
 class WorkItemResource extends Resource
 {
     protected static ?string $model = WorkItem::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Master Data';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedPuzzlePiece;
+
+    protected static ?int $navigationSort = 10;
 
     public static function getEloquentQuery(): Builder
     {

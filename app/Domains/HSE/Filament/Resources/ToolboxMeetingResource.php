@@ -8,6 +8,7 @@ use App\Domains\HSE\Filament\Resources\Pages\ListToolboxMeetings;
 use App\Domains\HSE\Filament\Resources\Pages\ViewToolboxMeeting;
 use App\Domains\HSE\Models\ToolboxMeeting;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\ViewAction;
@@ -20,11 +21,13 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource toolbox meeting: form create (proyek
@@ -46,6 +49,12 @@ use Illuminate\Validation\ValidationException;
 class ToolboxMeetingResource extends Resource
 {
     protected static ?string $model = ToolboxMeeting::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Mutu, K3 & SDM';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedChatBubbleLeftEllipsis;
+
+    protected static ?int $navigationSort = 7;
 
     public static function getEloquentQuery(): Builder
     {

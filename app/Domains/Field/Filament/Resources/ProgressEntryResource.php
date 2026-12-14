@@ -12,6 +12,7 @@ use App\Domains\Field\Filament\Resources\Pages\ViewProgressEntry;
 use App\Domains\Field\Models\DailyReport;
 use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\EditAction;
@@ -28,11 +29,13 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource pencatatan progres: volume periode per RabItem di
@@ -68,6 +71,12 @@ use Illuminate\Validation\ValidationException;
 class ProgressEntryResource extends Resource
 {
     protected static ?string $model = ProgressEntry::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Lapangan & Progres';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedArrowTrendingUp;
+
+    protected static ?int $navigationSort = 2;
 
     public static function getEloquentQuery(): Builder
     {

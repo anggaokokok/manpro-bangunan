@@ -9,6 +9,7 @@ use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Engineering\Services\RabRevisionService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
@@ -20,12 +21,14 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource item RAB: CRUD digerbang permission
@@ -48,6 +51,12 @@ use Illuminate\Validation\ValidationException;
 class RabItemResource extends Resource
 {
     protected static ?string $model = RabItem::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedSquaresPlus;
+
+    protected static ?int $navigationSort = 2;
 
     public static function getEloquentQuery(): Builder
     {

@@ -5,6 +5,7 @@ namespace App\Domains\Reports\Filament\Pages;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Master\Models\User;
 use App\Domains\Reports\Services\OwnerReportService;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
@@ -12,9 +13,11 @@ use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use UnitEnum;
 
 /**
  * Halaman laporan owner (Task 3 Tahap 8): form pilih proyek
@@ -37,6 +40,14 @@ class OwnerReportPage extends Page
     protected string $view = 'filament.reports.owner-report';
 
     protected static ?string $slug = 'laporan-owner';
+
+    protected static string|UnitEnum|null $navigationGroup = 'Laporan & Analisis';
+
+    protected static ?string $navigationLabel = 'Laporan Owner';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedDocumentChartBar;
+
+    protected static ?int $navigationSort = 3;
 
     /**
      * State form: ['project_id' => int|string|null].

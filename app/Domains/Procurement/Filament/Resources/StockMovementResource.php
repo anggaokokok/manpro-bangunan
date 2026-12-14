@@ -10,6 +10,7 @@ use App\Domains\Procurement\Filament\Resources\Pages\CreateStockMovement;
 use App\Domains\Procurement\Filament\Resources\Pages\ListStockMovements;
 use App\Domains\Procurement\Filament\Resources\Pages\ViewStockMovement;
 use App\Domains\Procurement\Models\StockMovement;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
@@ -21,11 +22,13 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource ledger stok: daftar/view movement dengan total
@@ -47,6 +50,12 @@ use Illuminate\Validation\ValidationException;
 class StockMovementResource extends Resource
 {
     protected static ?string $model = StockMovement::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Pengadaan & Gudang';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedArrowsUpDown;
+
+    protected static ?int $navigationSort = 4;
 
     public static function getEloquentQuery(): Builder
     {

@@ -9,6 +9,7 @@ use App\Domains\HSE\Filament\Resources\Pages\ViewSafetyInspection;
 use App\Domains\HSE\Models\SafetyInspection;
 use App\Domains\HSE\Services\SafetyInspectionService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -23,12 +24,14 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource inspeksi K3: form create (proyek mengecualikan
@@ -51,6 +54,12 @@ use Illuminate\Validation\ValidationException;
 class SafetyInspectionResource extends Resource
 {
     protected static ?string $model = SafetyInspection::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Mutu, K3 & SDM';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedLifebuoy;
+
+    protected static ?int $navigationSort = 5;
 
     public static function getEloquentQuery(): Builder
     {

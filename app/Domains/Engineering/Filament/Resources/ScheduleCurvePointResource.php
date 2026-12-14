@@ -6,15 +6,18 @@ use App\Domains\Engineering\Filament\Resources\Pages\ListScheduleCurvePoints;
 use App\Domains\Engineering\Filament\Resources\Pages\ViewScheduleCurvePoint;
 use App\Domains\Engineering\Models\ScheduleCurvePoint;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use UnitEnum;
 
 /**
  * Resource kurva-S rencana: view-only (list + view, tanpa
@@ -34,6 +37,12 @@ use Illuminate\Database\Eloquent\Model;
 class ScheduleCurvePointResource extends Resource
 {
     protected static ?string $model = ScheduleCurvePoint::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedPresentationChartLine;
+
+    protected static ?int $navigationSort = 7;
 
     public static function getEloquentQuery(): Builder
     {

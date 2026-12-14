@@ -7,6 +7,7 @@ use App\Domains\Engineering\Filament\Resources\Pages\EditScheduleTask;
 use App\Domains\Engineering\Filament\Resources\Pages\ListScheduleTasks;
 use App\Domains\Engineering\Models\ScheduleTask;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
@@ -17,10 +18,12 @@ use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource task jadwal: CRUD digerbang permission
@@ -38,6 +41,12 @@ use Illuminate\Validation\ValidationException;
 class ScheduleTaskResource extends Resource
 {
     protected static ?string $model = ScheduleTask::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedQueueList;
+
+    protected static ?int $navigationSort = 3;
 
     public static function getEloquentQuery(): Builder
     {

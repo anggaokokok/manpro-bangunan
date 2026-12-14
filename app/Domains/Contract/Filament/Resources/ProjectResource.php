@@ -12,6 +12,7 @@ use App\Domains\Contract\Services\ProjectService;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Currency\Services\CurrencyService;
 use App\Domains\Platform\Support\CompanyScopedUniqueRule;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -26,6 +27,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -34,6 +36,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource proyek: CRUD digerbang permission contract.projects.*
@@ -57,6 +60,12 @@ use Illuminate\Validation\ValidationException;
 class ProjectResource extends Resource
 {
     protected static ?string $model = Project::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Proyek & Kontrak';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedFolder;
+
+    protected static ?int $navigationSort = 1;
 
     public static function getEloquentQuery(): Builder
     {

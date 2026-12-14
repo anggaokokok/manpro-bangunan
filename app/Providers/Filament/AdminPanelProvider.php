@@ -74,10 +74,12 @@ use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
+use Filament\Navigation\NavigationGroup;
 use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
+use Filament\Support\Icons\Heroicon;
 use Filament\Widgets\AccountWidget;
 use Filament\Widgets\FilamentInfoWidget;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -170,6 +172,22 @@ class AdminPanelProvider extends PanelProvider
                 SCurvePage::class,
                 OwnerReportPage::class,
             ])
+            ->navigationGroups([
+                NavigationGroup::make('Platform & Sistem')->icon(Heroicon::OutlinedCog6Tooth),
+                NavigationGroup::make('Master Data')->icon(Heroicon::OutlinedArchiveBox),
+                NavigationGroup::make('Proyek & Kontrak')->icon(Heroicon::OutlinedBriefcase),
+                NavigationGroup::make('Engineering — RAB, Jadwal & Gambar')->icon(Heroicon::OutlinedDocumentMagnifyingGlass),
+                NavigationGroup::make('Dokumen & Korespondensi')->icon(Heroicon::OutlinedFolderOpen),
+                NavigationGroup::make('Pengadaan & Gudang')->icon(Heroicon::OutlinedTruck),
+                NavigationGroup::make('Lapangan & Progres')->icon(Heroicon::OutlinedClipboardDocumentCheck),
+                NavigationGroup::make('Mutu, K3 & SDM')->icon(Heroicon::OutlinedShieldCheck),
+                NavigationGroup::make('Keuangan')->icon(Heroicon::OutlinedBanknotes),
+                NavigationGroup::make('Laporan & Analisis')->icon(Heroicon::OutlinedChartBar),
+            ])
+            // Grup berikon + item berikon hanya sah di mode dropdown
+            // sidebar ter-collapse (vendor melempar exception bila
+            // keduanya tampil bersamaan di sidebar expanded).
+            ->sidebarCollapsibleOnDesktop()
             ->discoverWidgets(in: app_path('Filament/Widgets'), for: 'App\Filament\Widgets')
             ->widgets([
                 AccountWidget::class,

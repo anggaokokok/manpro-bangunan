@@ -12,6 +12,7 @@ use App\Domains\Finance\Services\FinancialTransactionService;
 use App\Domains\Master\Models\Subcontractor;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Models\Worker;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -26,6 +27,7 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -33,6 +35,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource payroll: form create (proyek mengecualikan Closed,
@@ -61,6 +64,12 @@ use Illuminate\Validation\ValidationException;
 class PayrollEntryResource extends Resource
 {
     protected static ?string $model = PayrollEntry::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Mutu, K3 & SDM';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedWallet;
+
+    protected static ?int $navigationSort = 9;
 
     public static function getEloquentQuery(): Builder
     {

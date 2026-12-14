@@ -6,16 +6,19 @@ use App\Domains\Master\Models\User;
 use App\Domains\Notifications\Filament\Resources\Pages\ListNotificationLogs;
 use App\Domains\Notifications\Filament\Resources\Pages\ViewNotificationLog;
 use App\Domains\Notifications\Models\NotificationLog;
+use BackedEnum;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use UnitEnum;
 
 /**
  * Resource read-only (list + view): NotificationLog hanya lahir
@@ -29,6 +32,12 @@ use Illuminate\Database\Eloquent\Model;
 class NotificationLogResource extends Resource
 {
     protected static ?string $model = NotificationLog::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Platform & Sistem';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedBell;
+
+    protected static ?int $navigationSort = 11;
 
     public static function getEloquentQuery(): Builder
     {

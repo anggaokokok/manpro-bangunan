@@ -12,6 +12,7 @@ use App\Domains\Field\Models\ProgressEntry;
 use App\Domains\Field\Services\OpnamePeriodService;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -24,12 +25,14 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource kelompok opname per periode: header Draft hasil
@@ -59,6 +62,12 @@ use Illuminate\Validation\ValidationException;
 class OpnamePeriodResource extends Resource
 {
     protected static ?string $model = OpnamePeriod::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Lapangan & Progres';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCalendarDateRange;
+
+    protected static ?int $navigationSort = 3;
 
     public static function getEloquentQuery(): Builder
     {

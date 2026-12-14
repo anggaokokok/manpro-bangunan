@@ -9,6 +9,7 @@ use App\Domains\Engineering\Filament\Resources\Pages\ListShopDrawings;
 use App\Domains\Engineering\Models\RabItem;
 use App\Domains\Engineering\Models\RabRevision;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\DateTimePicker;
@@ -18,10 +19,12 @@ use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource shop drawing: model DocumentAttachment yang dibatasi
@@ -48,6 +51,18 @@ use Illuminate\Validation\ValidationException;
 class ShopDrawingResource extends Resource
 {
     protected static ?string $model = DocumentAttachment::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static ?string $navigationLabel = 'Shop Drawing';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedPencilSquare;
+
+    protected static ?int $navigationSort = 8;
+
+    protected static ?string $modelLabel = 'Shop Drawing';
+
+    protected static ?string $pluralModelLabel = 'Shop Drawing';
 
     public static function getEloquentQuery(): Builder
     {

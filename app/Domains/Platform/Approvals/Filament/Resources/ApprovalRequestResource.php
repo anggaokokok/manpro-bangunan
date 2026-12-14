@@ -7,22 +7,25 @@ use App\Domains\Platform\Approvals\Filament\Resources\Pages\ListApprovalRequests
 use App\Domains\Platform\Approvals\Filament\Resources\Pages\ViewApprovalRequest;
 use App\Domains\Platform\Approvals\Models\ApprovalRequest;
 use App\Domains\Platform\Approvals\Services\ApprovalService;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
-use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Inbox persetujuan: aksi Approve/Reject memanggil ApprovalService
@@ -35,6 +38,12 @@ use Illuminate\Validation\ValidationException;
 class ApprovalRequestResource extends Resource
 {
     protected static ?string $model = ApprovalRequest::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Platform & Sistem';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCheckCircle;
+
+    protected static ?int $navigationSort = 5;
 
     /**
      * Daftar mengikuti predikat ChecksCompanyBranch yang sama dengan
@@ -243,7 +252,7 @@ class ApprovalRequestResource extends Resource
                 ->title('Alasan penolakan wajib diisi.')
                 ->danger()
                 ->send();
-        } catch (DomainException | AuthorizationException $e) {
+        } catch (DomainException|AuthorizationException $e) {
             Notification::make()
                 ->title($e->getMessage() !== '' ? $e->getMessage() : 'Keputusan ditolak oleh mesin persetujuan.')
                 ->danger()

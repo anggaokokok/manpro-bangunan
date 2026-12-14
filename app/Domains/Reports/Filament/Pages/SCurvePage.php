@@ -7,6 +7,7 @@ use App\Domains\Master\Models\User;
 use App\Domains\Reports\Exports\CurveExport;
 use App\Domains\Reports\Services\ReportExportService;
 use App\Domains\Reports\Services\SCurveService;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
@@ -14,10 +15,12 @@ use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Maatwebsite\Excel\Facades\Excel;
+use UnitEnum;
 
 /**
  * Halaman baca kurva-S aktual dan deviasi proyek (Task 1
@@ -40,6 +43,14 @@ class SCurvePage extends Page
     protected string $view = 'filament.reports.s-curve';
 
     protected static ?string $slug = 'kurva-s';
+
+    protected static string|UnitEnum|null $navigationGroup = 'Laporan & Analisis';
+
+    protected static ?string $navigationLabel = 'Kurva-S';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedChartBarSquare;
+
+    protected static ?int $navigationSort = 2;
 
     /**
      * State form: ['project_id' => int|string|null].

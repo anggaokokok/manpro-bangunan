@@ -12,6 +12,7 @@ use App\Domains\FieldHR\Models\Attendance;
 use App\Domains\Master\Models\Subcontractor;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Models\Worker;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\EditAction;
@@ -25,11 +26,13 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource attendance: form create/update (proyek
@@ -52,6 +55,12 @@ use Illuminate\Validation\ValidationException;
 class AttendanceResource extends Resource
 {
     protected static ?string $model = Attendance::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Mutu, K3 & SDM';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedClock;
+
+    protected static ?int $navigationSort = 8;
 
     public static function getEloquentQuery(): Builder
     {

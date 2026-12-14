@@ -11,6 +11,7 @@ use App\Domains\Procurement\Filament\Resources\Pages\ViewGoodsReceipt;
 use App\Domains\Procurement\Models\GoodsReceipt;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Procurement\Models\PurchaseOrderLine;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
@@ -24,11 +25,13 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource penerimaan barang: penerimaan Draft dari PO material
@@ -50,6 +53,12 @@ use Illuminate\Validation\ValidationException;
 class GoodsReceiptResource extends Resource
 {
     protected static ?string $model = GoodsReceipt::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Pengadaan & Gudang';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedInboxArrowDown;
+
+    protected static ?int $navigationSort = 5;
 
     public static function getEloquentQuery(): Builder
     {

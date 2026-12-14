@@ -10,6 +10,7 @@ use App\Domains\Quality\Filament\Resources\Pages\EditQualityPlan;
 use App\Domains\Quality\Filament\Resources\Pages\ListQualityPlans;
 use App\Domains\Quality\Filament\Resources\Pages\ViewQualityPlan;
 use App\Domains\Quality\Models\QualityPlan;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
@@ -21,11 +22,13 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource rencana mutu proyek: dokumen rencana level proyek
@@ -51,6 +54,12 @@ use Illuminate\Validation\ValidationException;
 class QualityPlanResource extends Resource
 {
     protected static ?string $model = QualityPlan::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Mutu, K3 & SDM';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedDocumentCheck;
+
+    protected static ?int $navigationSort = 1;
 
     public static function getEloquentQuery(): Builder
     {

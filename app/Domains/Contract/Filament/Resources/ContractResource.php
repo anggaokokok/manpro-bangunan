@@ -10,6 +10,7 @@ use App\Domains\Contract\Models\ContractGuarantee;
 use App\Domains\Contract\Services\ContractService;
 use App\Domains\Finance\Services\FinancialTransactionService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -25,12 +26,14 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource kontrak: CRUD digerbang permission contract.contracts.*
@@ -63,6 +66,12 @@ use Illuminate\Validation\ValidationException;
 class ContractResource extends Resource
 {
     protected static ?string $model = Contract::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Proyek & Kontrak';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedDocumentDuplicate;
+
+    protected static ?int $navigationSort = 2;
 
     public static function getEloquentQuery(): Builder
     {

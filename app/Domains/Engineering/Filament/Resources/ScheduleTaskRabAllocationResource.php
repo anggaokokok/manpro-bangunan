@@ -8,6 +8,7 @@ use App\Domains\Engineering\Filament\Resources\Pages\ListScheduleTaskRabAllocati
 use App\Domains\Engineering\Models\ScheduleTaskRabAllocation;
 use App\Domains\Engineering\Services\ScheduleCurveService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
@@ -17,11 +18,13 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource alokasi bobot task ke item RAB: pembuatan/
@@ -45,6 +48,12 @@ use Illuminate\Validation\ValidationException;
 class ScheduleTaskRabAllocationResource extends Resource
 {
     protected static ?string $model = ScheduleTaskRabAllocation::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Engineering — RAB, Jadwal & Gambar';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedChartPie;
+
+    protected static ?int $navigationSort = 6;
 
     public static function getEloquentQuery(): Builder
     {

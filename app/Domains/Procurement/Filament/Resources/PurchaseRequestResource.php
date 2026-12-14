@@ -11,6 +11,7 @@ use App\Domains\Procurement\Filament\Resources\Pages\EditPurchaseRequest;
 use App\Domains\Procurement\Filament\Resources\Pages\ListPurchaseRequests;
 use App\Domains\Procurement\Models\PurchaseRequest;
 use App\Domains\Procurement\Services\PurchaseRequestService;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -25,12 +26,14 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource MRQ: kebutuhan material proyek sebagai dokumen
@@ -63,6 +66,12 @@ use Illuminate\Validation\ValidationException;
 class PurchaseRequestResource extends Resource
 {
     protected static ?string $model = PurchaseRequest::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Pengadaan & Gudang';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedShoppingCart;
+
+    protected static ?int $navigationSort = 1;
 
     public static function getEloquentQuery(): Builder
     {

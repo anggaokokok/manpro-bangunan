@@ -8,9 +8,10 @@ use App\Domains\Documents\Filament\Resources\Pages\ListDocumentAttachments;
 use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Services\DocumentAttachmentService;
 use App\Domains\Master\Models\Company;
+use App\Domains\Master\Models\User;
 use App\Domains\Platform\Approvals\Policies\ApprovalRequestPolicy;
 use App\Domains\Platform\Approvals\Services\ApprovalService;
-use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
@@ -22,10 +23,12 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource bukti lampiran.
@@ -48,6 +51,18 @@ use Illuminate\Validation\ValidationException;
 class DocumentAttachmentResource extends Resource
 {
     protected static ?string $model = DocumentAttachment::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Dokumen & Korespondensi';
+
+    protected static ?string $navigationLabel = 'Bukti Lampiran';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedDocument;
+
+    protected static ?int $navigationSort = 1;
+
+    protected static ?string $modelLabel = 'Bukti Lampiran';
+
+    protected static ?string $pluralModelLabel = 'Bukti Lampiran';
 
     /**
      * Daftar mengikuti predikat scope policy yang sama: aktor

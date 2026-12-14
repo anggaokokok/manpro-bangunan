@@ -12,6 +12,7 @@ use App\Domains\Quality\Filament\Resources\Pages\ListLabTests;
 use App\Domains\Quality\Filament\Resources\Pages\ViewLabTest;
 use App\Domains\Quality\Models\LabTest;
 use App\Domains\Quality\Services\LabTestService;
+use BackedEnum;
 use DateTimeInterface;
 use DomainException;
 use Filament\Actions\Action;
@@ -29,12 +30,14 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource uji lab kondisional per RabItem: sampel dicatat pada
@@ -69,6 +72,12 @@ use Illuminate\Validation\ValidationException;
 class LabTestResource extends Resource
 {
     protected static ?string $model = LabTest::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Mutu, K3 & SDM';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedBeaker;
+
+    protected static ?int $navigationSort = 3;
 
     public static function getEloquentQuery(): Builder
     {

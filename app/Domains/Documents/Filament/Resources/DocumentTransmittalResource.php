@@ -10,6 +10,7 @@ use App\Domains\Documents\Models\DocumentAttachment;
 use App\Domains\Documents\Models\DocumentTransmittal;
 use App\Domains\Documents\Services\DocumentTransmittalService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
@@ -23,12 +24,14 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource transmittal: surat pengantar pengiriman attachment
@@ -58,6 +61,12 @@ use Illuminate\Validation\ValidationException;
 class DocumentTransmittalResource extends Resource
 {
     protected static ?string $model = DocumentTransmittal::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Dokumen & Korespondensi';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedPaperAirplane;
+
+    protected static ?int $navigationSort = 3;
 
     public static function getEloquentQuery(): Builder
     {

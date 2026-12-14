@@ -7,6 +7,7 @@ use App\Domains\Contract\Filament\Resources\Pages\EditTenderClarification;
 use App\Domains\Contract\Filament\Resources\Pages\ListTenderClarifications;
 use App\Domains\Contract\Models\TenderClarification;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
@@ -16,10 +17,12 @@ use Filament\Forms\Components\Textarea;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource klarifikasi tender: pembuatan lewat
@@ -35,6 +38,12 @@ use Illuminate\Validation\ValidationException;
 class TenderClarificationResource extends Resource
 {
     protected static ?string $model = TenderClarification::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Proyek & Kontrak';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedQuestionMarkCircle;
+
+    protected static ?int $navigationSort = 6;
 
     public static function getEloquentQuery(): Builder
     {

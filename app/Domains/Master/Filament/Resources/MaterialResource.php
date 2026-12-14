@@ -7,25 +7,28 @@ use App\Domains\Master\Filament\Resources\Pages\EditMaterial;
 use App\Domains\Master\Filament\Resources\Pages\ListMaterials;
 use App\Domains\Master\Models\Material;
 use App\Domains\Master\Models\User;
-use App\Domains\Platform\Support\CompanyScopedUniqueRule;
 use App\Domains\Master\Policies\MaterialPolicy;
 use App\Domains\Master\Services\MaterialService;
+use App\Domains\Platform\Support\CompanyScopedUniqueRule;
+use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
-use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
+use UnitEnum;
 
 /**
  * Resource master Material: CRUD biasa digerbang permission
@@ -44,6 +47,12 @@ use Illuminate\Database\Eloquent\Builder;
 class MaterialResource extends Resource
 {
     protected static ?string $model = Material::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Master Data';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCube;
+
+    protected static ?int $navigationSort = 8;
 
     public static function getEloquentQuery(): Builder
     {

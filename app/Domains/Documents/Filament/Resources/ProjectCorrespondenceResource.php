@@ -9,6 +9,7 @@ use App\Domains\Documents\Filament\Resources\Pages\ViewProjectCorrespondence;
 use App\Domains\Documents\Models\ProjectCorrespondence;
 use App\Domains\Documents\Services\ProjectCorrespondenceService;
 use App\Domains\Master\Models\User;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
@@ -22,6 +23,7 @@ use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -29,6 +31,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\Rules\Unique;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource register korespondensi: agenda surat masuk/keluar
@@ -57,6 +60,12 @@ use Illuminate\Validation\ValidationException;
 class ProjectCorrespondenceResource extends Resource
 {
     protected static ?string $model = ProjectCorrespondence::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Dokumen & Korespondensi';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedEnvelope;
+
+    protected static ?int $navigationSort = 4;
 
     public static function getEloquentQuery(): Builder
     {

@@ -7,6 +7,7 @@ use App\Domains\Contract\Filament\Resources\Pages\ListTenderBids;
 use App\Domains\Contract\Models\TenderBid;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Currency\Services\CurrencyService;
+use BackedEnum;
 use DomainException;
 use Filament\Actions\DeleteAction;
 use Filament\Forms\Components\DatePicker;
@@ -16,11 +17,13 @@ use Filament\Forms\Components\TextInput;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
+use UnitEnum;
 
 /**
  * Resource bid tender: pembuatan lewat TenderService::submitBid
@@ -36,6 +39,12 @@ use Illuminate\Validation\ValidationException;
 class TenderBidResource extends Resource
 {
     protected static ?string $model = TenderBid::class;
+
+    protected static string|UnitEnum|null $navigationGroup = 'Proyek & Kontrak';
+
+    protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCurrencyDollar;
+
+    protected static ?int $navigationSort = 5;
 
     public static function getEloquentQuery(): Builder
     {
