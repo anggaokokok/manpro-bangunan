@@ -188,6 +188,8 @@ class AdminPanelProvider extends PanelProvider
             // sidebar ter-collapse (vendor melempar exception bila
             // keduanya tampil bersamaan di sidebar expanded).
             ->sidebarCollapsibleOnDesktop()
+            ->globalSearchKeyBindings(['command+k'])
+            ->globalSearchFieldKeyBindingSuffix()
             ->discoverWidgets(in: app_path('Filament/Widgets'), for: 'App\Filament\Widgets')
             ->widgets([
                 AccountWidget::class,

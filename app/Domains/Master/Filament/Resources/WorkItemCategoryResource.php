@@ -40,6 +40,8 @@ class WorkItemCategoryResource extends Resource
 
     protected static ?int $navigationSort = 9;
 
+    protected static ?string $recordTitleAttribute = 'name';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

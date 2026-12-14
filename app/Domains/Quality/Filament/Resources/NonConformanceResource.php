@@ -65,6 +65,8 @@ class NonConformanceResource extends Resource
 
     protected static ?int $navigationSort = 4;
 
+    protected static ?string $recordTitleAttribute = 'number';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

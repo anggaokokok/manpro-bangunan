@@ -61,6 +61,8 @@ class DocumentRegisterResource extends Resource
 
     protected static ?int $navigationSort = 2;
 
+    protected static ?string $recordTitleAttribute = 'title';
+
     protected static ?string $modelLabel = 'Register Dokumen';
 
     protected static ?string $pluralModelLabel = 'Register Dokumen';
@@ -70,6 +72,36 @@ class DocumentRegisterResource extends Resource
      * scope lenient existing yang identik dengan pola
      * DocumentAttachmentResource, tanpa formula baru.
      */
+
+    /**
+     * @return array<string>
+     */
+    public static function getGloballySearchableAttributes(): array
+    {
+        return ['title', 'register_number', 'original_name'];
+    }
+
+    /**
+     * Judul hasil pencarian global: nomor register diutamakan
+     * karena title lampiran boleh kosong.
+     */
+    public static function getGlobalSearchResultTitle(Model $record): string
+    {
+        if (filled($record->register_number)) {
+            return (string) $record->register_number;
+        }
+
+        if (filled($record->title)) {
+            return (string) $record->title;
+        }
+
+        if (filled($record->original_name)) {
+            return (string) $record->original_name;
+        }
+
+        return static::getModelLabel();
+    }
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery()

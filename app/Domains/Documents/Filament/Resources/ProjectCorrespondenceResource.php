@@ -67,6 +67,8 @@ class ProjectCorrespondenceResource extends Resource
 
     protected static ?int $navigationSort = 4;
 
+    protected static ?string $recordTitleAttribute = 'subject';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

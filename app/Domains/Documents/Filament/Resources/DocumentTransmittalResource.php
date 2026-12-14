@@ -68,6 +68,8 @@ class DocumentTransmittalResource extends Resource
 
     protected static ?int $navigationSort = 3;
 
+    protected static ?string $recordTitleAttribute = 'number';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

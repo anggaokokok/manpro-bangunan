@@ -40,6 +40,8 @@ class MaterialCategoryResource extends Resource
 
     protected static ?int $navigationSort = 7;
 
+    protected static ?string $recordTitleAttribute = 'name';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

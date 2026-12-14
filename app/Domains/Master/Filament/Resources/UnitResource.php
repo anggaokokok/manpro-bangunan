@@ -40,6 +40,8 @@ class UnitResource extends Resource
 
     protected static ?int $navigationSort = 6;
 
+    protected static ?string $recordTitleAttribute = 'name';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

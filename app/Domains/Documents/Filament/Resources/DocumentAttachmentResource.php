@@ -27,6 +27,7 @@ use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
 use UnitEnum;
 
@@ -60,6 +61,8 @@ class DocumentAttachmentResource extends Resource
 
     protected static ?int $navigationSort = 1;
 
+    protected static ?string $recordTitleAttribute = 'title';
+
     protected static ?string $modelLabel = 'Bukti Lampiran';
 
     protected static ?string $pluralModelLabel = 'Bukti Lampiran';
@@ -69,6 +72,36 @@ class DocumentAttachmentResource extends Resource
      * terikat hanya baris company-nya (branch null = level company,
      * terlihat seluruh company; branch terikat lain hanya branch sama).
      */
+
+    /**
+     * @return array<string>
+     */
+    public static function getGloballySearchableAttributes(): array
+    {
+        return ['title', 'register_number', 'original_name'];
+    }
+
+    /**
+     * Judul hasil pencarian global: nomor register diutamakan
+     * karena title lampiran boleh kosong.
+     */
+    public static function getGlobalSearchResultTitle(Model $record): string
+    {
+        if (filled($record->register_number)) {
+            return (string) $record->register_number;
+        }
+
+        if (filled($record->title)) {
+            return (string) $record->title;
+        }
+
+        if (filled($record->original_name)) {
+            return (string) $record->original_name;
+        }
+
+        return static::getModelLabel();
+    }
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

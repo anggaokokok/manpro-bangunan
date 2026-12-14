@@ -73,6 +73,8 @@ class PurchaseRequestResource extends Resource
 
     protected static ?int $navigationSort = 1;
 
+    protected static ?string $recordTitleAttribute = 'number';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

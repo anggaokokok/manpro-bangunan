@@ -23,6 +23,7 @@ use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
 use UnitEnum;
 
@@ -60,9 +61,40 @@ class ShopDrawingResource extends Resource
 
     protected static ?int $navigationSort = 8;
 
+    protected static ?string $recordTitleAttribute = 'title';
+
     protected static ?string $modelLabel = 'Shop Drawing';
 
     protected static ?string $pluralModelLabel = 'Shop Drawing';
+
+    /**
+     * @return array<string>
+     */
+    public static function getGloballySearchableAttributes(): array
+    {
+        return ['title', 'register_number', 'original_name'];
+    }
+
+    /**
+     * Judul hasil pencarian global: nomor register diutamakan
+     * karena title lampiran boleh kosong.
+     */
+    public static function getGlobalSearchResultTitle(Model $record): string
+    {
+        if (filled($record->register_number)) {
+            return (string) $record->register_number;
+        }
+
+        if (filled($record->title)) {
+            return (string) $record->title;
+        }
+
+        if (filled($record->original_name)) {
+            return (string) $record->original_name;
+        }
+
+        return static::getModelLabel();
+    }
 
     public static function getEloquentQuery(): Builder
     {

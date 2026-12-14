@@ -60,6 +60,8 @@ class GoodsReceiptResource extends Resource
 
     protected static ?int $navigationSort = 5;
 
+    protected static ?string $recordTitleAttribute = 'number';
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

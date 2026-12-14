@@ -35,6 +35,8 @@ class UserResource extends Resource
 
     protected static ?int $navigationSort = 3;
 
+    protected static ?string $recordTitleAttribute = 'name';
+
     /**
      * Validasi target company/branch/role terhadap scope aktor.
      * Aktor platform (company_id null) boleh menargetkan semua company,
