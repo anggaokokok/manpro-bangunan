@@ -301,6 +301,14 @@ class PermissionCatalog
             // ledger append-only tidak punya jalur ubah/hapus.
             'finance.financial-transactions.view',
             'finance.financial-transactions.create',
+            // Finance invoices/termin (Task 2 Tahap 7): view
+            // (list/view), create (halaman create Draft lewat
+            // service), update (edit Draft + lampirkan berkas +
+            // info pajak + cancel Draft). `delete` sengaja TIDAK
+            // di-seed: tidak ada aksi hapus generik termin.
+            'finance.invoices.view',
+            'finance.invoices.create',
+            'finance.invoices.update',
         ];
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Domains\Contract\Models;
 
 use App\Domains\Finance\Models\FinancialTransaction;
+use App\Domains\Finance\Models\Invoice;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Client;
 use App\Domains\Master\Models\Company;
@@ -152,5 +153,16 @@ class Project extends Model
     public function financialTransactions(): HasMany
     {
         return $this->hasMany(FinancialTransaction::class)->orderBy('id');
+    }
+
+    /**
+     * Dokumen termin (invoice) proyek (Task 2 Tahap 7), terurut id
+     * pembuatan.
+     *
+     * @return HasMany<Invoice, $this>
+     */
+    public function invoices(): HasMany
+    {
+        return $this->hasMany(Invoice::class)->orderBy('id');
     }
 }

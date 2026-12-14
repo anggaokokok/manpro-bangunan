@@ -28,6 +28,7 @@ use App\Domains\Field\Filament\Resources\ProgressEntryResource;
 use App\Domains\FieldHR\Filament\Resources\AttendanceResource;
 use App\Domains\FieldHR\Filament\Resources\PayrollEntryResource;
 use App\Domains\Finance\Filament\Resources\FinancialTransactionResource;
+use App\Domains\Finance\Filament\Resources\InvoiceResource;
 use App\Domains\HSE\Filament\Resources\IncidentResource;
 use App\Domains\HSE\Filament\Resources\SafetyInspectionResource;
 use App\Domains\HSE\Filament\Resources\ToolboxMeetingResource;
@@ -153,6 +154,7 @@ class AdminPanelProvider extends PanelProvider
                 AttendanceResource::class,
                 PayrollEntryResource::class,
                 FinancialTransactionResource::class,
+                InvoiceResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

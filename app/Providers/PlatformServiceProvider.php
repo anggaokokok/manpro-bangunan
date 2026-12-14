@@ -55,7 +55,11 @@ use App\Domains\FieldHR\Models\PayrollEntry;
 use App\Domains\FieldHR\Policies\AttendancePolicy;
 use App\Domains\FieldHR\Policies\PayrollEntryPolicy;
 use App\Domains\Finance\Models\FinancialTransaction;
+use App\Domains\Finance\Models\Invoice;
+use App\Domains\Finance\Models\InvoiceLine;
 use App\Domains\Finance\Policies\FinancialTransactionPolicy;
+use App\Domains\Finance\Policies\InvoiceLinePolicy;
+use App\Domains\Finance\Policies\InvoicePolicy;
 use App\Domains\HSE\Models\Incident;
 use App\Domains\HSE\Models\SafetyInspection;
 use App\Domains\HSE\Models\ToolboxMeeting;
@@ -190,6 +194,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(Attendance::class, AttendancePolicy::class);
         Gate::policy(PayrollEntry::class, PayrollEntryPolicy::class);
         Gate::policy(FinancialTransaction::class, FinancialTransactionPolicy::class);
+        Gate::policy(Invoice::class, InvoicePolicy::class);
+        Gate::policy(InvoiceLine::class, InvoiceLinePolicy::class);
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),

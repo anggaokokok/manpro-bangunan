@@ -3,6 +3,7 @@
 namespace App\Domains\Field\Models;
 
 use App\Domains\Contract\Models\Project;
+use App\Domains\Finance\Models\Invoice;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
@@ -160,5 +161,16 @@ class OpnamePeriod extends Model
     public function progressEntries(): HasMany
     {
         return $this->hasMany(ProgressEntry::class)->orderBy('id');
+    }
+
+    /**
+     * Dokumen termin (invoice) yang memakai kelompok ini sebagai
+     * opname pemicu (Task 2 Tahap 7), terurut id pembuatan.
+     *
+     * @return HasMany<Invoice, $this>
+     */
+    public function invoices(): HasMany
+    {
+        return $this->hasMany(Invoice::class)->orderBy('id');
     }
 }
