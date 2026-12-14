@@ -669,6 +669,7 @@ class FieldSyncTest extends TestCase
 
     public function test_sync_passes_manpower_and_equipment_through_daily_report_service(): void
     {
+        Storage::fake('s3');
         [$company, $branch, $project, $actor] = $this->scenario();
         $this->useCompanyContext($actor);
         $this->periodRow($company, $branch, $project, 3, ProjectPeriod::STATUS_OPEN);
