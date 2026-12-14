@@ -10,6 +10,8 @@ use App\Domains\Master\Models\Unit;
 use App\Domains\Master\Models\WorkItem;
 use App\Domains\Platform\Audit\Support\HasAuditLog;
 use App\Domains\Platform\Support\HasCompanyBranch;
+use App\Domains\Quality\Models\QualityInspection;
+use App\Domains\Quality\Models\QualityPlan;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -152,6 +154,28 @@ class RabItem extends Model
     public function scheduleAllocations(): HasMany
     {
         return $this->hasMany(ScheduleTaskRabAllocation::class);
+    }
+
+    /**
+     * Rencana mutu yang spesifik untuk item ini (Task 1 Tahap 6);
+     * rencana level proyek tanpa item tidak muncul di relasi ini.
+     *
+     * @return HasMany<QualityPlan, $this>
+     */
+    public function qualityPlans(): HasMany
+    {
+        return $this->hasMany(QualityPlan::class);
+    }
+
+    /**
+     * Inspeksi mutu QC atas item ini (Task 1 Tahap 6), termasuk
+     * yang spesifik untuk satu ProgressEntry dan yang umum.
+     *
+     * @return HasMany<QualityInspection, $this>
+     */
+    public function qualityInspections(): HasMany
+    {
+        return $this->hasMany(QualityInspection::class);
     }
 
     /**

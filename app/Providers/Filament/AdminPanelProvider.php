@@ -53,6 +53,8 @@ use App\Domains\Procurement\Filament\Resources\PurchaseOrderResource;
 use App\Domains\Procurement\Filament\Resources\PurchaseRequestResource;
 use App\Domains\Procurement\Filament\Resources\StockMovementResource;
 use App\Domains\Procurement\Filament\Resources\StockOpnameResource;
+use App\Domains\Quality\Filament\Resources\QualityInspectionResource;
+use App\Domains\Quality\Filament\Resources\QualityPlanResource;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -133,6 +135,8 @@ class AdminPanelProvider extends PanelProvider
                 ProgressEntryResource::class,
                 OpnamePeriodResource::class,
                 FieldSyncConflictResource::class,
+                QualityPlanResource::class,
+                QualityInspectionResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

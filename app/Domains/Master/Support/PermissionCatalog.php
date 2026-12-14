@@ -228,6 +228,20 @@ class PermissionCatalog
             // saat sinkron gagal, tidak pernah dari form.
             'field.sync-conflicts.view',
             'field.sync-conflicts.update',
+            // Quality (Task 1 Tahap 6): hanya permission yang
+            // permukaannya ada di resource mutu — view (list/view),
+            // create (halaman create lewat service), update (edit
+            // Draft + field berkas + aksi catat hasil). `delete`
+            // sengaja TIDAK di-seed: tidak ada permukaan hapus
+            // rencana/inspeksi (koreksi Draft lewat updateDraft).
+            // Hasil inspeksi dicatat pemeriksa QC lewat service —
+            // bukan permission approval baru.
+            'quality.quality-plans.view',
+            'quality.quality-plans.create',
+            'quality.quality-plans.update',
+            'quality.inspections.view',
+            'quality.inspections.create',
+            'quality.inspections.update',
         ];
     }
 }

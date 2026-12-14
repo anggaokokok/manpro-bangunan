@@ -10,9 +10,11 @@ use App\Domains\Master\Models\Company;
 use App\Domains\Master\Models\User;
 use App\Domains\Platform\Audit\Support\HasAuditLog;
 use App\Domains\Platform\Support\HasCompanyBranch;
+use App\Domains\Quality\Models\QualityInspection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -208,5 +210,19 @@ class ProgressEntry extends Model
             ])
             ->orderByDesc('created_at')
             ->orderByDesc('id');
+    }
+
+    /**
+     * Inspeksi mutu QC yang spesifik untuk entry ini (Task 1
+     * Tahap 6, FK `progress_entry_id`); inspeksi umum tanpa entry
+     * spesifik tidak muncul di relasi ini — definisi covering
+     * gate-nya hidup di
+     * QualityInspectionService::gateResultForEntry.
+     *
+     * @return HasMany<QualityInspection, $this>
+     */
+    public function qualityInspections(): HasMany
+    {
+        return $this->hasMany(QualityInspection::class, 'progress_entry_id');
     }
 }

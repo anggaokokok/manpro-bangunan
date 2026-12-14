@@ -97,6 +97,10 @@ use App\Domains\Procurement\Policies\PurchaseRequestPolicy;
 use App\Domains\Procurement\Policies\StockMovementPolicy;
 use App\Domains\Procurement\Policies\StockOpnameLinePolicy;
 use App\Domains\Procurement\Policies\StockOpnamePolicy;
+use App\Domains\Quality\Models\QualityInspection;
+use App\Domains\Quality\Models\QualityPlan;
+use App\Domains\Quality\Policies\QualityInspectionPolicy;
+use App\Domains\Quality\Policies\QualityPlanPolicy;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
@@ -160,6 +164,8 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ProgressEntry::class, ProgressEntryPolicy::class);
         Gate::policy(OpnamePeriod::class, OpnamePeriodPolicy::class);
         Gate::policy(FieldSyncConflict::class, FieldSyncConflictPolicy::class);
+        Gate::policy(QualityPlan::class, QualityPlanPolicy::class);
+        Gate::policy(QualityInspection::class, QualityInspectionPolicy::class);
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),
