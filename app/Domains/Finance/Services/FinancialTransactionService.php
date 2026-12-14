@@ -33,8 +33,7 @@ use Illuminate\Validation\ValidationException;
  * menolak arsip), scope strict aktor terhadap proyek
  * (`AuthorizationException`), proyek tidak Closed
  * (`PROJECT_CLOSED`), kategori manual + arah turunannya,
- * tanggal parse ketat Y-m-d, gerbang `ensureOpen` pada
- * tanggal transaksi, nominal regex unsigned plan
+ * tanggal parse ketat Y-m-d, nominal regex unsigned plan
  * `^\d+(\.\d+)?$` maksimal 2 desimal dan > 0 (eksponen
  * ditolak sebelum bcmath), mata uang (kosong = mata uang
  * proyek), usability RabItem/PO se-proyek tanpa trashed,
@@ -95,10 +94,6 @@ class FinancialTransactionService
         $projectId = (int) $project->id;
         $actorId = (int) $actor->getAuthIdentifier();
         $transactionDateAt = new DateTimeImmutable($transactionDate);
-
-        // Gerbang periode pada tanggal transaksi sebelum
-        // nominal/snapshot: periode Closed/undefined menolak.
-        $this->periodLockService->ensureOpen($companyId, $branchId, $projectId, $transactionDateAt);
 
         $amount = $this->normalizeAmount($data['amount'] ?? null);
         $currencyCode = $this->resolveCurrencyCode($data['currency_code'] ?? null, $project);

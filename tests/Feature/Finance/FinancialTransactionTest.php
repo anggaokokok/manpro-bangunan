@@ -139,6 +139,37 @@ class FinancialTransactionTest extends TestCase
         $this->assertSame(0, FinancialTransaction::query()->count());
     }
 
+    public function test_combined_closed_period_faults_raise_form_and_rate_errors_before_period_gate(): void
+    {
+        [$company, $branch, $project, $rabItem, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+        $service = app(FinancialTransactionService::class);
+
+        // Periode Maret Closed DAN amount invalid (eksponen): urutan brief
+        // (validasi bentuk + snapshot -> ensureOpen fail-fast) melempar
+        // ValidationException field amount, bukan PERIOD_*.
+        $this->openPeriod($project, 2026, 3, ProjectPeriod::STATUS_CLOSED);
+        $this->assertValidationField(fn () => $service->createManual([
+            'project_id' => $project->id,
+            'transaction_date' => '2026-03-10',
+            'category' => 'direct_cost',
+            'amount' => '1e6',
+            'rab_item_id' => $rabItem->id,
+        ], $actor), 'amount');
+        $this->assertSame(0, FinancialTransaction::query()->count());
+
+        // Periode Closed DAN rate hilang (USD tanpa baris ExchangeRate):
+        // EXCHANGE_RATE_NOT_FOUND mendahului PERIOD_CLOSED.
+        $this->assertDomainCode(fn () => $service->createManual([
+            'project_id' => $project->id,
+            'transaction_date' => '2026-03-10',
+            'category' => 'overhead',
+            'amount' => '100.00',
+            'currency_code' => 'USD',
+        ], $actor), 'EXCHANGE_RATE_NOT_FOUND');
+        $this->assertSame(0, FinancialTransaction::query()->count());
+    }
+
     public function test_overhead_and_other_categories_reject_rab_item(): void
     {
         [$company, $branch, $project, $rabItem, $actor] = $this->scenario();
