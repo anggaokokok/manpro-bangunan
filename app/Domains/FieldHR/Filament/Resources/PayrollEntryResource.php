@@ -8,25 +8,30 @@ use App\Domains\FieldHR\Filament\Resources\Pages\CreatePayrollEntry;
 use App\Domains\FieldHR\Filament\Resources\Pages\ListPayrollEntries;
 use App\Domains\FieldHR\Filament\Resources\Pages\ViewPayrollEntry;
 use App\Domains\FieldHR\Models\PayrollEntry;
+use App\Domains\Finance\Services\FinancialTransactionService;
 use App\Domains\Master\Models\Subcontractor;
 use App\Domains\Master\Models\User;
 use App\Domains\Master\Models\Worker;
 use DateTimeInterface;
 use DomainException;
+use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -35,7 +40,15 @@ use Illuminate\Validation\ValidationException;
  * terfilter closure query, RabItem proyek opsional, amount
  * teks desimal manual) memanggil PayrollEntryService. TIDAK
  * ADA halaman edit: payroll adalah rekap kewajiban terposting
- * — koreksi lewat entri baru.
+ * — koreksi lewat entri baru. Kolom `status` (Open/
+ * PartiallyPaid/Paid, Task 6) tampil pada tabel/infolist dan
+ * aksi `pay` pada tabel daftar dan halaman view untuk status
+ * Open|PartiallyPaid oleh pemegang permission
+ * `finance.financial-transactions.create` — memanggil
+ * FinancialTransactionService::payPayroll yang memeriksa
+ * ulang scope strict/status/periode/plafon. Halaman
+ * create/edit tidak berubah: status tidak dapat diisi form
+ * (default model/DB `Open`).
  *
  * Daftar mengikuti semantik baca lenient entitas baru:
  * aktor platform tanpa filter; aktor terikat hanya
@@ -232,6 +245,14 @@ class PayrollEntryResource extends Resource
                 TextEntry::make('currency_code')
                     ->label('Mata uang')
                     ->placeholder('-'),
+                TextEntry::make('status')
+                    ->label('Status')
+                    ->badge()
+                    ->color(static fn (string $state): string => match ($state) {
+                        PayrollEntry::STATUS_OPEN, PayrollEntry::STATUS_PARTIALLY_PAID => 'warning',
+                        PayrollEntry::STATUS_PAID => 'success',
+                        default => 'gray',
+                    }),
                 TextEntry::make('recorder.name')
                     ->label('Dicatat oleh')
                     ->placeholder('-'),
@@ -288,6 +309,14 @@ class PayrollEntryResource extends Resource
                 TextColumn::make('currency_code')
                     ->label('Mata uang')
                     ->placeholder('-'),
+                TextColumn::make('status')
+                    ->label('Status')
+                    ->badge()
+                    ->color(static fn (string $state): string => match ($state) {
+                        PayrollEntry::STATUS_OPEN, PayrollEntry::STATUS_PARTIALLY_PAID => 'warning',
+                        PayrollEntry::STATUS_PAID => 'success',
+                        default => 'gray',
+                    }),
                 TextColumn::make('recorder.name')
                     ->label('Dicatat oleh')
                     ->searchable()
@@ -302,10 +331,135 @@ class PayrollEntryResource extends Resource
             ])
             ->actions([
                 ViewAction::make(),
+                Action::make('pay')
+                    ->label('Bayar upah')
+                    ->color('success')
+                    ->form(static::payFormComponents())
+                    ->visible(static fn (PayrollEntry $record): bool => PayrollEntryResource::canPay($record))
+                    ->action(static function (PayrollEntry $record, array $data): void {
+                        PayrollEntryResource::runPay($record, $data);
+                    }),
             ])
             ->bulkActions([
                 //
             ]);
+    }
+
+    /**
+     * Komponen form aksi bayar (dipakai aksi tabel `pay` dan
+     * aksi header halaman view): tanggal, nominal, mata uang
+     * opsional (kosong = mata uang payroll), referensi, catatan.
+     *
+     * @return list<DatePicker|TextInput|Textarea>
+     */
+    public static function payFormComponents(): array
+    {
+        return [
+            DatePicker::make('transaction_date')
+                ->label('Tanggal pembayaran')
+                ->required()
+                ->helperText('Format Y-m-d.'),
+            TextInput::make('amount')
+                ->label('Nominal pembayaran')
+                ->required()
+                ->helperText('Angka desimal > 0 maksimal 2 digit desimal, dalam mata uang pembayaran.'),
+            TextInput::make('currency_code')
+                ->label('Mata uang pembayaran')
+                ->nullable()
+                ->maxLength(255)
+                ->helperText('Kosong mengikuti mata uang upah.'),
+            TextInput::make('reference')
+                ->label('Referensi transfer')
+                ->nullable()
+                ->maxLength(255),
+            Textarea::make('notes')
+                ->label('Catatan')
+                ->nullable()
+                ->columnSpanFull(),
+        ];
+    }
+
+    /**
+     * Gerbang tampil aksi bayar: payroll Open|PartiallyPaid
+     * dan aktor memegang permission buat transaksi kas;
+     * service memeriksa ulang scope strict/status/periode/
+     * plafon sebelum tulis (pola aksi bayar hutang Task 5).
+     */
+    public static function canPay(PayrollEntry $record): bool
+    {
+        $user = auth()->user();
+
+        return $user instanceof User
+            && in_array($record->status, [PayrollEntry::STATUS_OPEN, PayrollEntry::STATUS_PARTIALLY_PAID], true)
+            && $user->can('finance.financial-transactions.create');
+    }
+
+    /**
+     * Jalankan aksi bayar tabel/view dan laporkan hasilnya
+     * sebagai notifikasi (pola PayableResource::runPay).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function runPay(PayrollEntry $record, array $data): void
+    {
+        $actor = auth()->user();
+
+        // Gerbang aksi bayar: permission buat transaksi kas;
+        // service memeriksa ulang scope/Closed/status/periode/
+        // plafon sebelum tulis kas dan transisi status.
+        if (! $actor instanceof User || ! static::canPay($record)) {
+            abort(403);
+        }
+
+        try {
+            app(FinancialTransactionService::class)->payPayroll([
+                'payroll_entry_id' => (int) $record->getKey(),
+                'transaction_date' => static::normalizeFormDate($data['transaction_date'] ?? null),
+                'amount' => $data['amount'] ?? null,
+                'currency_code' => $data['currency_code'] ?? null,
+                'reference' => $data['reference'] ?? null,
+                'notes' => $data['notes'] ?? null,
+            ], $actor);
+
+            Notification::make()
+                ->title('Pembayaran upah berhasil dicatat.')
+                ->success()
+                ->send();
+        } catch (AuthorizationException) {
+            abort(403);
+        } catch (ValidationException) {
+            Notification::make()
+                ->title('Data pembayaran upah tidak valid.')
+                ->danger()
+                ->send();
+        } catch (DomainException $e) {
+            Notification::make()
+                ->title(static::domainExceptionTitle($e))
+                ->danger()
+                ->send();
+        } catch (ModelNotFoundException) {
+            Notification::make()
+                ->title('Upah tidak ditemukan.')
+                ->danger()
+                ->send();
+        }
+    }
+
+    /**
+     * Judul notifikasi aksi bayar untuk kode exception domain
+     * service kas (pola PayableResource::domainExceptionTitle).
+     */
+    public static function domainExceptionTitle(DomainException $e): string
+    {
+        return match ($e->getMessage()) {
+            'PROJECT_CLOSED' => 'Proyek sudah Closed; upah tidak dapat dibayar.',
+            'PAYROLL_ALREADY_PAID' => 'Upah sudah lunas.',
+            'FINANCE_ALLOCATION_EXCEEDS_REMAINING' => 'Nominal pembayaran melampaui sisa upah.',
+            'EXCHANGE_RATE_NOT_FOUND' => 'Kurs mata uang pembayaran terhadap mata uang proyek tidak ditemukan.',
+            'PERIOD_CLOSED' => 'Periode tanggal pembayaran sudah Closed.',
+            'PERIOD_NOT_DEFINED' => 'Periode tanggal pembayaran belum terdefinisi.',
+            default => 'Data pembayaran upah tidak valid.',
+        };
     }
 
     public static function canEdit(Model $record): bool

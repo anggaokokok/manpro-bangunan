@@ -60,7 +60,9 @@ class PayrollEntryTest extends TestCase
         $this->assertSame($actor->id, $entry->recorded_by);
         $this->assertSame(1, $this->auditCount(PayrollEntry::class, (int) $entry->id, 'created'));
 
-        // Fillable persis Interfaces Task 8 (tanpa kolom status/pembayaran).
+        // Fillable persis Interfaces Task 8 + `status` pelunasan
+        // Tahap 7 Task 6 (default model/DB; tidak diisi form/service
+        // pencatat upah).
         $prototype = PayrollEntry::factory()->make();
         $this->assertSame([
             'company_id',
@@ -74,6 +76,7 @@ class PayrollEntryTest extends TestCase
             'period_end',
             'amount',
             'currency_code',
+            'status',
             'notes',
             'recorded_by',
         ], $prototype->getFillable());

@@ -4,6 +4,7 @@ namespace App\Domains\Finance\Services;
 
 use App\Domains\Contract\Models\Project;
 use App\Domains\Engineering\Models\RabItem;
+use App\Domains\FieldHR\Models\PayrollEntry;
 use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Finance\Models\Invoice;
 use App\Domains\Master\Models\User;
@@ -30,9 +31,10 @@ use Illuminate\Validation\ValidationException;
  * lahir lewat `createManual()` di sini; penerimaan termin
  * lahir lewat `receiveInvoicePayment()` (Task 4); pembayaran
  * hutang lahir lewat `payPayable()` (Task 5); pembayaran upah
- * dan pelepasan retensi menambah method alokasi pada service
- * yang sama di task pemiliknya (Task 6-7) dengan helper privat
- * yang lahir di task ini.
+ * lahir lewat `payPayroll()` (Task 6); pelepasan retensi
+ * menambah method alokasi pada service yang sama di task
+ * pemiliknya (Task 7) dengan helper privat yang lahir di task
+ * ini.
  *
  * Urutan `createManual()` dikunci dua lapis fail-closed:
  * proyek dimuat tanpa global scope (`whereNull('deleted_at')`
@@ -490,6 +492,178 @@ class FinancialTransactionService
     }
 
     /**
+     * Catat pembayaran upah: kas keluar `payroll_payment`
+     * teralokasi ke satu PayrollEntry Open/PartiallyPaid
+     * (Task 6). `$data`: payroll_entry_id, transaction_date,
+     * amount, currency_code?, reference?, notes? — field
+     * transfer (`category`/`direction`/`allocation_*`/
+     * `rab_item_id`/`purchase_order_id`/`payable_id`/
+     * `invoice_id`/`contract_id`) pada `$data` diabaikan;
+     * service menurunkan category=`payroll_payment`,
+     * direction=`out`, payroll_entry_id, rab_item_id dari
+     * snapshot payroll (jejak penelusuran, bukan komponen
+     * budget-actual), dan project_id payroll. Pembayaran
+     * upah bukan Payable: jalur ini tidak menulis `payables`
+     * dan tidak pernah mengisi `payable_id`.
+     *
+     * Urutan pola Task 1/4/5: payroll dimuat tanpa trashed
+     * (`ModelNotFoundException`), scope strict aktor terhadap
+     * proyek payroll, proyek tidak Closed, status wajib
+     * Open|PartiallyPaid (`PAYROLL_ALREADY_PAID` bila Paid),
+     * tanggal parse ketat, nominal regex unsigned > 0
+     * maksimal 2dp, mata uang (kosong = mata uang payroll),
+     * snapshot kurs transaksi ke proyek dan konversi alokasi
+     * ke mata uang payroll pada `transaction_date` (sama mata
+     * uang = nominal apa adanya; rate kembar dipakai ulang
+     * bila payroll se-mata-uang proyek, tanpa toleransi
+     * pembulatan), lalu `ensureOpen` fail-fast. Satu
+     * `DB::transaction` dalam `runWith(scope proyek, aktor)`
+     * mengunci proyek lalu payroll, memeriksa ulang
+     * scope/Closed/`ensureOpen`/status, menolak kumulatif
+     * existing + alokasi baru > `amount` payroll dalam mata
+     * uang payroll (`FINANCE_ALLOCATION_EXCEEDS_REMAINING`)
+     * sebelum tulis apa pun, menulis satu baris kas (audit
+     * generik `created`), lalu memperbarui status payroll
+     * dalam transaksi yang sama: kumulatif == amount ->
+     * `Paid`, kumulatif > 0 dan < amount -> `PartiallyPaid`.
+     * Bila status berubah, tepat satu audit manual
+     * `paid`/`partially_paid` pada PayrollEntry (observer
+     * generik ditekan); status yang tetap `PartiallyPaid`
+     * tidak menulis audit target. Pembayaran parsial
+     * didukung. Return transaksi kas yang ditulis.
+     *
+     * @param  array<string, mixed>  $data
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek payroll
+     * @throws DomainException PROJECT_CLOSED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | EXCHANGE_RATE_NOT_FOUND | PAYROLL_ALREADY_PAID | FINANCE_ALLOCATION_EXCEEDS_REMAINING
+     * @throws ModelNotFoundException Bila payroll/proyek tidak ada atau terarsip
+     * @throws ValidationException Bila transaction_date/amount/currency_code tidak valid
+     */
+    public function payPayroll(array $data, User $actor): FinancialTransaction
+    {
+        $payroll = $this->findPayrollForPayment($data['payroll_entry_id'] ?? null);
+        $project = $this->findProject((int) $payroll->project_id);
+        $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
+        $this->assertPayrollIsPayable((string) $payroll->status);
+
+        $transactionDate = $this->parseDate($data['transaction_date'] ?? null, 'transaction_date');
+
+        $companyId = (int) $project->company_id;
+        $branchId = $project->branch_id !== null ? (int) $project->branch_id : null;
+        $projectId = (int) $project->id;
+        $payrollId = (int) $payroll->id;
+        $actorId = (int) $actor->getAuthIdentifier();
+        $transactionDateAt = new DateTimeImmutable($transactionDate);
+
+        $amount = $this->normalizeAmount($data['amount'] ?? null);
+        $payrollCurrency = strtoupper(trim((string) $payroll->currency_code));
+        $currencyCode = $this->resolveCurrencyCode($data['currency_code'] ?? null, $payrollCurrency);
+
+        $projectCurrency = strtoupper(trim((string) $project->currency_code));
+
+        if ($currencyCode === $payrollCurrency) {
+            $allocationAmount = $amount;
+            $exchangeRate = $currencyCode === $projectCurrency
+                ? '1.000000'
+                : $this->snapshotRateOrFail($currencyCode, $projectCurrency, $transactionDate, $companyId);
+        } else {
+            $allocationRate = $this->snapshotRateOrFail($currencyCode, $payrollCurrency, $transactionDate, $companyId);
+            $allocationAmount = bcmul($amount, $allocationRate, 2);
+            $exchangeRate = $payrollCurrency === $projectCurrency
+                ? $allocationRate
+                : ($currencyCode === $projectCurrency
+                    ? '1.000000'
+                    : $this->snapshotRateOrFail($currencyCode, $projectCurrency, $transactionDate, $companyId));
+        }
+
+        $amountProjectCurrency = bcmul($amount, $exchangeRate, 2);
+
+        // ensureOpen fail-fast sesudah snapshot, sebelum tulis apa pun.
+        $this->periodLockService->ensureOpen($companyId, $branchId, $projectId, $transactionDateAt);
+
+        $reference = $this->normalizeNullableText($data['reference'] ?? null);
+        $notes = $this->normalizeNullableText($data['notes'] ?? null);
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            function () use ($projectId, $payrollId, $payrollCurrency, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $allocationAmount, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                return DB::transaction(function () use ($projectId, $payrollId, $payrollCurrency, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $allocationAmount, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                    $lockedProject = $this->lockProject($projectId);
+                    $this->assertWithinStrictScope($actor, $lockedProject);
+                    $this->assertProjectNotClosed($lockedProject);
+                    $this->periodLockService->ensureOpen(
+                        (int) $lockedProject->company_id,
+                        $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        $projectId,
+                        new DateTimeImmutable($transactionDate),
+                    );
+
+                    $lockedPayroll = $this->lockPayroll($payrollId);
+                    $this->assertPayrollIsPayable((string) $lockedPayroll->status);
+
+                    $nominal = bcadd((string) $lockedPayroll->amount, '0', 2);
+                    $existingPaid = $this->paidAmountForPayroll($payrollId);
+
+                    if (bccomp(bcadd($existingPaid, $allocationAmount, 2), $nominal, 2) > 0) {
+                        throw new DomainException('FINANCE_ALLOCATION_EXCEEDS_REMAINING');
+                    }
+
+                    $transaction = FinancialTransaction::create([
+                        'company_id' => (int) $lockedProject->company_id,
+                        'branch_id' => $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        'project_id' => $projectId,
+                        'direction' => FinancialTransaction::DIRECTION_OUT,
+                        'category' => FinancialTransaction::CATEGORY_PAYROLL_PAYMENT,
+                        'transaction_date' => $transactionDate,
+                        'amount' => $amount,
+                        'currency_code' => $currencyCode,
+                        'exchange_rate_to_project' => $exchangeRate,
+                        'amount_project_currency' => $amountProjectCurrency,
+                        'allocation_amount' => $allocationAmount,
+                        'allocation_currency_code' => $payrollCurrency,
+                        'rab_item_id' => $lockedPayroll->rab_item_id !== null ? (int) $lockedPayroll->rab_item_id : null,
+                        'purchase_order_id' => null,
+                        'payable_id' => null,
+                        'invoice_id' => null,
+                        'payroll_entry_id' => $payrollId,
+                        'contract_id' => null,
+                        'retention_stage' => null,
+                        'counterparty_name' => null,
+                        'reference' => $reference,
+                        'notes' => $notes,
+                        'recorded_by' => $actorId,
+                    ]);
+
+                    // Transisi status turunan kumulatif dalam
+                    // transaksi yang sama sesudah tulisan kas:
+                    // tepat satu audit manual hanya bila berubah.
+                    $cumulative = bcadd($existingPaid, $allocationAmount, 2);
+                    $beforeStatus = (string) $lockedPayroll->status;
+                    $newStatus = bccomp($cumulative, $nominal, 2) === 0
+                        ? PayrollEntry::STATUS_PAID
+                        : PayrollEntry::STATUS_PARTIALLY_PAID;
+                    $event = $newStatus === PayrollEntry::STATUS_PAID ? 'paid' : 'partially_paid';
+
+                    if ($newStatus !== $beforeStatus) {
+                        $lockedPayroll->status = $newStatus;
+                        $lockedPayroll->suppressNextAuditLog();
+                        $lockedPayroll->save();
+
+                        $this->writePayrollAudit($lockedPayroll, $event, ['status' => $beforeStatus], [
+                            'status' => $newStatus,
+                        ], $actorId);
+                    }
+
+                    return $transaction;
+                });
+            },
+        );
+    }
+
+    /**
      * Kategori manual wajib salah satu MANUAL_CATEGORIES;
      * kategori sistem (termasuk yang sah secara vocabulary)
      * ditolak di jalur manual.
@@ -876,6 +1050,101 @@ class FinancialTransactionService
                     $event,
                     Payable::class,
                     (int) $payable->id,
+                    $before,
+                    $after,
+                    $actorId,
+                );
+            },
+        );
+    }
+
+    private function findPayrollForPayment(mixed $value): PayrollEntry
+    {
+        $payrollId = $this->positiveId($value);
+
+        if ($payrollId === null) {
+            throw new ModelNotFoundException;
+        }
+
+        // Lookup tanpa global scope konteks ambient; whereNull
+        // menolak payroll terarsip (ModelNotFound).
+        return PayrollEntry::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($payrollId);
+    }
+
+    /**
+     * Ambil payroll terkunci untuk penulis pembayaran upah
+     * (pola `lockPayable`): proyek dikunci lebih dulu di
+     * pemanggil. Wajib dipanggil di dalam DB::transaction
+     * sesudah lockProject proyek yang sama.
+     */
+    private function lockPayroll(int $payrollId): PayrollEntry
+    {
+        /** @var PayrollEntry */
+        return PayrollEntry::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->lockForUpdate()
+            ->findOrFail($payrollId);
+    }
+
+    /**
+     * Status payroll yang masih boleh dibayar: Open atau
+     * PartiallyPaid; sisanya (Paid terminal) ditolak.
+     *
+     * @throws DomainException PAYROLL_ALREADY_PAID
+     */
+    private function assertPayrollIsPayable(string $status): void
+    {
+        if (! in_array($status, [PayrollEntry::STATUS_OPEN, PayrollEntry::STATUS_PARTIALLY_PAID], true)) {
+            throw new DomainException('PAYROLL_ALREADY_PAID');
+        }
+    }
+
+    /**
+     * Kumulatif terbayar upah: Σ `allocation_amount` kas
+     * berkategori `payroll_payment` tertaut payroll, bcadd
+     * 2dp (`0.00` bila belum ada).
+     */
+    private function paidAmountForPayroll(int $payrollId): string
+    {
+        $total = '0.00';
+        $amounts = FinancialTransaction::query()
+            ->withoutGlobalScopes()
+            ->where('payroll_entry_id', $payrollId)
+            ->where('category', FinancialTransaction::CATEGORY_PAYROLL_PAYMENT)
+            ->whereNotNull('allocation_amount')
+            ->pluck('allocation_amount');
+
+        foreach ($amounts as $amount) {
+            $total = bcadd($total, bcadd((string) $amount, '0', 2), 2);
+        }
+
+        return bcadd($total, '0', 2);
+    }
+
+    /**
+     * Tulis satu baris audit domain transisi status payroll
+     * yang ter-scope company/branch payroll dengan aktor
+     * eksplisit, dalam runWith scope payroll (pola
+     * `writePayableAudit`).
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     */
+    private function writePayrollAudit(PayrollEntry $payroll, string $event, array $before, array $after, int $actorId): void
+    {
+        $this->companyContext->runWith(
+            (int) $payroll->company_id,
+            $payroll->branch_id !== null ? (int) $payroll->branch_id : null,
+            $actorId,
+            function () use ($payroll, $event, $before, $after, $actorId): void {
+                $this->auditLogger->log(
+                    $event,
+                    PayrollEntry::class,
+                    (int) $payroll->id,
                     $before,
                     $after,
                     $actorId,

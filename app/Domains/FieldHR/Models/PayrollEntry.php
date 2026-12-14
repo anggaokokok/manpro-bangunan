@@ -19,9 +19,16 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 /**
  * Satu entri upah manual per periode (Task 8 Tahap 6): rekap
  * KEWAJIBAN kepada satu worker atau satu subkon untuk satu
- * rentang periode — BUKAN transaksi kas dan BUKAN Payable
- * (pembayaran upah adalah domain keuangan Tahap 7). Tidak ada
- * kolom status dan tidak ada FK pembayaran pada tahap ini.
+ * rentang periode — BUKAN transaksi kas dan BUKAN Payable.
+ * Kolom `status` adalah status pelunasan Tahap 7 (lahir
+ * `Open`, lalu `PartiallyPaid`/`Paid`) yang ditulis domain
+ * keuangan lewat
+ * `FinancialTransactionService::payPayroll()` — pola
+ * antisipasi `Payable`; service pencatat upah
+ * (`PayrollEntryService::create`) tidak menyentuh status,
+ * baris baru mendapatkannya dari default model/DB.
+ * Kumulatif terbayar adalah turunan Σ `allocation_amount`
+ * kas `payroll_payment` tertaut.
  *
  * `amount` adalah nilai manual per entri apa adanya: master
  * Worker/Subcontractor tidak membawa field tarif, sehingga
@@ -45,6 +52,12 @@ class PayrollEntry extends Model
 {
     use HasAuditLog, HasCompanyBranch, HasFactory, SoftDeletes;
 
+    public const STATUS_OPEN = 'Open';
+
+    public const STATUS_PARTIALLY_PAID = 'PartiallyPaid';
+
+    public const STATUS_PAID = 'Paid';
+
     /**
      * The attributes that are mass assignable.
      *
@@ -62,8 +75,16 @@ class PayrollEntry extends Model
         'period_end',
         'amount',
         'currency_code',
+        'status',
         'notes',
         'recorded_by',
+    ];
+
+    /**
+     * @var array<string, mixed>
+     */
+    protected $attributes = [
+        'status' => self::STATUS_OPEN,
     ];
 
     /**
