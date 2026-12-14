@@ -87,6 +87,17 @@ class ApprovalService
         $resolvedSteps = $this->configService->resolveSteps($subjectKey, $companyId, $branchId);
 
         return DB::transaction(function () use ($subjectType, $subjectId, $subjectKey, $actorId, $companyId, $branchId, $resolvedSteps): ApprovalRequest {
+            // Kunci baris subjek PALING PERTAMA (Task 8 Tahap 8):
+            // menutup phantom dua submit konkuren untuk subjek yang
+            // sama — pending-check di bawah mengunci baris Pending
+            // yang belum ada pada submit pertama, sehingga tanpa
+            // kunci ini dua transaksi konkuren dapat sama-sama
+            // membaca "belum ada Pending" lalu sama-sama lahir.
+            // Pemanggil yang sudah mengunci subjeknya dalam transaksi
+            // yang sama mengunci ulang baris yang sama pada koneksi
+            // yang sama (re-entrant), bukan urutan kunci baru.
+            $this->lockApprovalSubjectRow($subjectType, $subjectId);
+
             $alreadyPending = ApprovalRequest::query()
                 ->where('subject_type', $subjectType)
                 ->where('subject_id', $subjectId)
@@ -144,6 +155,26 @@ class ApprovalService
 
             return $request;
         });
+    }
+
+    /**
+     * Kunci baris subjek approval untuk submit (Task 8 Tahap 8).
+     * Wajib dipanggil di dalam DB::transaction sebagai kunci pertama:
+     * dua submit konkuren untuk subjek yang sama terserialisasi pada
+     * baris subjek yang selalu ada sebelum pengajuan pertama boleh
+     * lahir. Hasil query hanya untuk efek kunci; subjek hilang
+     * (null) → lanjut tanpa kunci agar perilaku existing untuk
+     * subjek hilang persis dipertahankan (scope/chain error existing
+     * yang menentukan, bukan ModelNotFound baru). Tipe subjek bukan
+     * subclass Model → tanpa kunci (jalur non-model existing).
+     */
+    private function lockApprovalSubjectRow(string $subjectType, int $subjectId): void
+    {
+        if (! is_subclass_of($subjectType, Model::class)) {
+            return;
+        }
+
+        $subjectType::query()->withoutGlobalScopes()->lockForUpdate()->find($subjectId);
     }
 
     /**

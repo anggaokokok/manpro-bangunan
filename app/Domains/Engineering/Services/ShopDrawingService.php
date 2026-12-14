@@ -17,6 +17,7 @@ use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -43,17 +44,23 @@ use Illuminate\Support\Facades\Storage;
  * audit approval selalu ter-scope benar apa pun konteks ambient
  * pemanggil (request panel maupun pemanggilan service langsung).
  *
- * Service ini sengaja TIDAK membuka transaksi DB luar: attach()
- * mengalokasikan nomor register lewat DocumentNumberService::next()
- * yang wajib commit mandiri sebelum transaksi dokumen pemanggil
- * (protokol P-12), dan tiap langkah bertransaksi sendiri di service
- * pemiliknya. Kegagalan attach() itu sendiri membersihkan kunci
- * kanonis hasil storeFile() sebelum exception diteruskan — tidak
- * ada objek yatim maupun baris dari kegagalan tersebut. Kegagalan
- * setelah attach() sukses (mis. rantai approval belum
- * terkonfigurasi) meninggalkan lampiran Submitted yang dapat
- * diajukan ulang lewat jalur approval existing, bukan baris yatim
- * setengah jadi.
+ * Sesudah storeFile(), langkah attach → submit lampiran →
+ * ApprovalService::submit berjalan dalam SATU DB::transaction
+ * (Task 8 Tahap 8) yang paling pertama mengunci baris RabItem lalu
+ * memeriksa ulang pending shop drawing item di dalam transaksi
+ * yang sama — kunci per-subjek ApprovalService per attachment
+ * tidak menutup race dua lampiran berbeda untuk item yang sama.
+ * Kegagalan apa pun dari blok transaksi itu membersihkan kunci
+ * kanonis hasil storeFile() sebelum exception diteruskan, dan
+ * rollback transaksi menghapus baris attachment-nya (semantik
+ * rollback-row Task 8, ruling P-3: pengajuan ulang sesudah kegagalan
+ * membuat file dan attachment baru, bukan melanjutkan baris
+ * Submitted yang tertinggal). Konsekuensi yang menyertainya:
+ * nomor register yang dialokasikan attach() lewat
+ * DocumentNumberService::next() ikut dalam savepoint transaksi
+ * luar ini, sehingga rollback mengembalikan nomor itu untuk
+ * dipakai ulang percobaan berikutnya — berbeda dari protokol P-12
+ * untuk nomor yang dialokasikan mandiri sebelum transaksi pemanggil.
  *
  * Penugasan BARU anti-arsip (ruling Task 4): lookup RabItem pada
  * jalur submit mengecualikan trashed — item terarsip tidak dapat
@@ -65,8 +72,9 @@ use Illuminate\Support\Facades\Storage;
  * tahap ini (keputusan plan): supersede hanya lewat jalur
  * DocumentAttachmentService::supersede() existing yang eksplisit.
  * Pengajuan baru untuk item yang sama memang ditolak selama ada
- * approval Pending berjalan (SHOP_DRAWING_ALREADY_PENDING,
- * diperiksa sebelum file disimpan), tetapi sesudah keputusan
+ * approval Pending berjalan (SHOP_DRAWING_ALREADY_PENDING;
+ * fast-fail sebelum file disimpan dan recheck otoritatif di dalam
+ * transaksi terkunci — Task 8), tetapi sesudah keputusan
  * (Approved/Rejected) pengajuan berikutnya adalah baris revisi
  * baru yang berdiri sendiri.
  *
@@ -101,7 +109,11 @@ class ShopDrawingService
      *
      * Urutan pemeriksaan (flag/revisi/scope/pending) selesai
      * SEBELUM file disimpan, sehingga penolakan bisnis tidak
-     * pernah meninggalkan file yatim di disk.
+     * pernah meninggalkan file yatim di disk. Sesudah file
+     * disimpan, attach → submit → approval berjalan dalam satu
+     * transaksi yang mengunci baris RabItem paling pertama lalu
+     * memeriksa ulang pending di dalamnya (Task 8); penolakan di
+     * titik itu membersihkan file hasil storeFile.
      *
      * @throws AuthorizationException Bila aktor bukan se-company dengan item atau di luar scope cabang strict item
      * @throws DomainException SHOP_DRAWING_NOT_REQUIRED | RAB_REVISION_NOT_APPROVED | SHOP_DRAWING_ALREADY_PENDING
@@ -150,40 +162,51 @@ class ShopDrawingService
             function () use ($item, $file, $companyId, $branchId, $actorId, $normalizedIssuer, $project): DocumentAttachment {
                 $filePath = $this->attachmentService->storeFile($file, $companyId);
 
-                // Kegagalan attach() sesudah kunci kanonis lahir
-                // membersihkan kunci itu sebelum exception diteruskan,
-                // agar tidak ada objek yatim. Kegagalan sesudah attach()
-                // sukses (submit lampiran / rantai approval) tidak masuk
-                // cakupan ini: baris Submitted yang lahir dipertahankan
-                // dan dapat diajukan ulang (perilaku existing).
+                // Satu transaksi untuk attach → submit lampiran →
+                // approval (Task 8): baris RabItem dikunci paling
+                // pertama sehingga submit konkuren kedua untuk item
+                // yang sama terserialisasi sampai submit pertama
+                // commit, lalu recheck pending di dalam transaksi
+                // yang sama melihat request Pending pemenang.
+                // Kegagalan apa pun dari blok ini membersihkan kunci
+                // kanonis file (rollback menghapus baris attachment
+                // yang sempat lahir), sebelum exception diteruskan.
                 try {
-                    $attachment = $this->attachmentService->attach(
-                        RabItem::class,
-                        (int) $item->id,
-                        'shop_drawing',
-                        $filePath,
-                        $actorId,
-                        $normalizedIssuer,
-                        (string) $project->code,
-                        $branchId,
-                        (int) $item->project_id,
-                    );
+                    return DB::transaction(function () use ($item, $filePath, $branchId, $actorId, $normalizedIssuer, $project): DocumentAttachment {
+                        $lockedItem = $this->lockRabItemForSubmission((int) $item->id);
+
+                        if ($this->hasPendingShopDrawingApproval((int) $lockedItem->id)) {
+                            throw new DomainException('SHOP_DRAWING_ALREADY_PENDING');
+                        }
+
+                        $attachment = $this->attachmentService->attach(
+                            RabItem::class,
+                            (int) $lockedItem->id,
+                            'shop_drawing',
+                            $filePath,
+                            $actorId,
+                            $normalizedIssuer,
+                            (string) $project->code,
+                            $branchId,
+                            (int) $lockedItem->project_id,
+                        );
+
+                        $submitted = $this->attachmentService->submit((int) $attachment->id, $actorId);
+
+                        $this->approvalService->submit(
+                            DocumentAttachment::class,
+                            (int) $attachment->id,
+                            'shop_drawing',
+                            $actorId,
+                        );
+
+                        return $submitted->fresh() ?? $submitted;
+                    });
                 } catch (\Throwable $e) {
                     Storage::disk('s3')->delete($filePath);
 
                     throw $e;
                 }
-
-                $submitted = $this->attachmentService->submit((int) $attachment->id, $actorId);
-
-                $this->approvalService->submit(
-                    DocumentAttachment::class,
-                    (int) $attachment->id,
-                    'shop_drawing',
-                    $actorId,
-                );
-
-                return $submitted->fresh() ?? $submitted;
             },
         );
     }
@@ -283,6 +306,23 @@ class ShopDrawingService
         return RabItem::query()
             ->withoutGlobalScopes()
             ->whereNull('deleted_at')
+            ->findOrFail($rabItemId);
+    }
+
+    /**
+     * Kunci baris RabItem untuk transaksi pengajuan shop drawing
+     * (Task 8 Tahap 8, pola lockRabItem Tahap 5). Wajib dipanggil di
+     * dalam DB::transaction sebagai kunci pertama, sebelum recheck
+     * pending per-item. Lookup mengecualikan trashed seperti jalur
+     * submit baru.
+     */
+    private function lockRabItemForSubmission(int $rabItemId): RabItem
+    {
+        /** @var RabItem */
+        return RabItem::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->lockForUpdate()
             ->findOrFail($rabItemId);
     }
 }
