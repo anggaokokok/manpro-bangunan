@@ -1,0 +1,476 @@
+<?php
+
+namespace App\Domains\Finance\Services;
+
+use App\Domains\Contract\Models\Project;
+use App\Domains\Engineering\Models\RabItem;
+use App\Domains\Finance\Models\FinancialTransaction;
+use App\Domains\Master\Models\User;
+use App\Domains\Platform\Currency\Services\CurrencyService;
+use App\Domains\Platform\Periods\Services\PeriodLockService;
+use App\Domains\Platform\Policies\Concerns\ChecksCompanyBranch;
+use App\Domains\Platform\Support\AssertsProjectNotClosed;
+use App\Domains\Platform\Support\CompanyContext;
+use App\Domains\Procurement\Models\PurchaseOrder;
+use DateTimeImmutable;
+use DateTimeInterface;
+use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Satu-satunya penulis ledger kas `financial_transactions`
+ * (fondasi Tahap 7, Task 1): kas manual direct/overhead/other
+ * lahir lewat `createManual()` di sini; penerimaan termin,
+ * pembayaran hutang/upah, dan pelepasan retensi menambah
+ * method alokasi pada service yang sama di task pemiliknya
+ * (Task 4-7) dengan helper privat yang lahir di task ini.
+ *
+ * Urutan `createManual()` dikunci dua lapis fail-closed:
+ * proyek dimuat tanpa global scope (`whereNull('deleted_at')`
+ * menolak arsip), scope strict aktor terhadap proyek
+ * (`AuthorizationException`), proyek tidak Closed
+ * (`PROJECT_CLOSED`), kategori manual + arah turunannya,
+ * tanggal parse ketat Y-m-d, gerbang `ensureOpen` pada
+ * tanggal transaksi, nominal regex unsigned plan
+ * `^\d+(\.\d+)?$` maksimal 2 desimal dan > 0 (eksponen
+ * ditolak sebelum bcmath), mata uang (kosong = mata uang
+ * proyek), usability RabItem/PO se-proyek tanpa trashed,
+ * lalu snapshot kurs beku `snapshotRate` (sama mata uang =
+ * `1.000000`; tak ada rate -> `EXCHANGE_RATE_NOT_FOUND`)
+ * dan `ensureOpen` fail-fast sebelum tulis. Satu
+ * `DB::transaction` dalam `runWith(scope proyek, aktor)`
+ * mengunci baris proyek `lockForUpdate`, memeriksa ulang
+ * scope strict + tidak Closed + `ensureOpen` pada angka
+ * terkunci, lalu menulis satu baris kas (`recorded_by` =
+ * aktor; audit generik observer `created`, tanpa audit
+ * manual). Kegagalan mana pun tidak menyisakan baris.
+ *
+ * Ledger kas tidak bernomor dan tidak punya approval chain
+ * pada task ini (gerbang approval hanya termin §5.3);
+ * field sistem (`payable_id`/`invoice_id`/`payroll_entry_id`/
+ * `contract_id`/`allocation_*`/`retention_stage`) pada
+ * payload manual diabaikan — tidak pernah ditulis jalur ini.
+ * Scope tulis strict, baca lenient di policy/resource.
+ */
+class FinancialTransactionService
+{
+    use AssertsProjectNotClosed, ChecksCompanyBranch;
+
+    public function __construct(
+        private readonly CurrencyService $currencyService,
+        private readonly PeriodLockService $periodLockService,
+        private readonly CompanyContext $companyContext,
+    ) {}
+
+    /**
+     * Catat satu kas manual (direct_cost/overhead/other_income/
+     * other_expense). `$data`: project_id, transaction_date,
+     * category, amount, currency_code?, rab_item_id?,
+     * purchase_order_id?, counterparty_name?, reference?, notes?
+     *
+     * @param  array<string, mixed>  $data
+     *
+     * @throws AuthorizationException Bila aktor di luar scope strict proyek
+     * @throws DomainException PROJECT_CLOSED | PERIOD_CLOSED | PERIOD_NOT_DEFINED | EXCHANGE_RATE_NOT_FOUND | FINANCE_RAB_ITEM_NOT_USABLE | FINANCE_PURCHASE_ORDER_NOT_USABLE
+     * @throws ModelNotFoundException Bila proyek tidak ada/terarsip
+     * @throws ValidationException Bila category/transaction_date/amount/currency_code/rab_item_id tidak valid
+     */
+    public function createManual(array $data, User $actor): FinancialTransaction
+    {
+        $project = $this->findProjectForWrite($data['project_id'] ?? null);
+        $this->assertWithinStrictScope($actor, $project);
+        $this->assertProjectNotClosed($project);
+
+        $category = $this->resolveManualCategory($data['category'] ?? null);
+        $direction = $category === FinancialTransaction::CATEGORY_OTHER_INCOME
+            ? FinancialTransaction::DIRECTION_IN
+            : FinancialTransaction::DIRECTION_OUT;
+        $transactionDate = $this->parseDate($data['transaction_date'] ?? null, 'transaction_date');
+
+        $companyId = (int) $project->company_id;
+        $branchId = $project->branch_id !== null ? (int) $project->branch_id : null;
+        $projectId = (int) $project->id;
+        $actorId = (int) $actor->getAuthIdentifier();
+        $transactionDateAt = new DateTimeImmutable($transactionDate);
+
+        // Gerbang periode pada tanggal transaksi sebelum
+        // nominal/snapshot: periode Closed/undefined menolak.
+        $this->periodLockService->ensureOpen($companyId, $branchId, $projectId, $transactionDateAt);
+
+        $amount = $this->normalizeAmount($data['amount'] ?? null);
+        $currencyCode = $this->resolveCurrencyCode($data['currency_code'] ?? null, $project);
+        $rabItemId = $this->resolveRabItemId($data['rab_item_id'] ?? null, $category, $project);
+        $purchaseOrderId = $this->resolvePurchaseOrderId($data['purchase_order_id'] ?? null, $project);
+
+        $projectCurrency = strtoupper(trim((string) $project->currency_code));
+        $exchangeRate = $this->snapshotRateOrFail($currencyCode, $projectCurrency, $transactionDate, $companyId);
+        $amountProjectCurrency = bcmul($amount, $exchangeRate, 2);
+
+        // ensureOpen fail-fast sesudah snapshot, sebelum tulis apa pun.
+        $this->periodLockService->ensureOpen($companyId, $branchId, $projectId, $transactionDateAt);
+
+        $counterpartyName = $this->normalizeNullableText($data['counterparty_name'] ?? null);
+        $reference = $this->normalizeNullableText($data['reference'] ?? null);
+        $notes = $this->normalizeNullableText($data['notes'] ?? null);
+
+        return $this->companyContext->runWith(
+            $companyId,
+            $branchId,
+            $actorId,
+            function () use ($projectId, $direction, $category, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $rabItemId, $purchaseOrderId, $counterpartyName, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                return DB::transaction(function () use ($projectId, $direction, $category, $transactionDate, $amount, $currencyCode, $exchangeRate, $amountProjectCurrency, $rabItemId, $purchaseOrderId, $counterpartyName, $reference, $notes, $actor, $actorId): FinancialTransaction {
+                    $lockedProject = $this->lockProject($projectId);
+                    $this->assertWithinStrictScope($actor, $lockedProject);
+                    $this->assertProjectNotClosed($lockedProject);
+                    $this->periodLockService->ensureOpen(
+                        (int) $lockedProject->company_id,
+                        $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        $projectId,
+                        new DateTimeImmutable($transactionDate),
+                    );
+
+                    return FinancialTransaction::create([
+                        'company_id' => (int) $lockedProject->company_id,
+                        'branch_id' => $lockedProject->branch_id !== null ? (int) $lockedProject->branch_id : null,
+                        'project_id' => $projectId,
+                        'direction' => $direction,
+                        'category' => $category,
+                        'transaction_date' => $transactionDate,
+                        'amount' => $amount,
+                        'currency_code' => $currencyCode,
+                        'exchange_rate_to_project' => $exchangeRate,
+                        'amount_project_currency' => $amountProjectCurrency,
+                        'allocation_amount' => null,
+                        'allocation_currency_code' => null,
+                        'rab_item_id' => $rabItemId,
+                        'purchase_order_id' => $purchaseOrderId,
+                        'payable_id' => null,
+                        'invoice_id' => null,
+                        'payroll_entry_id' => null,
+                        'contract_id' => null,
+                        'retention_stage' => null,
+                        'counterparty_name' => $counterpartyName,
+                        'reference' => $reference,
+                        'notes' => $notes,
+                        'recorded_by' => $actorId,
+                    ]);
+                });
+            },
+        );
+    }
+
+    /**
+     * Kategori manual wajib salah satu MANUAL_CATEGORIES;
+     * kategori sistem (termasuk yang sah secara vocabulary)
+     * ditolak di jalur manual.
+     *
+     * @throws ValidationException field category
+     */
+    private function resolveManualCategory(mixed $value): string
+    {
+        if (! is_string($value) || ! in_array(trim($value), FinancialTransaction::MANUAL_CATEGORIES, true)) {
+            throw ValidationException::withMessages([
+                'category' => ['Kategori kas manual harus direct_cost, overhead, other_income, atau other_expense.'],
+            ]);
+        }
+
+        return trim($value);
+    }
+
+    /**
+     * Amount kas wajib teks/int desimal unsigned regex plan
+     * `^\d+(\.\d+)?$` sesudah trim (eksponen, tanda, dan
+     * pemisah ribuan ditolak sebelum bcmath), maksimal 2
+     * digit desimal tanpa pembulatan diam-diam,
+     * dinormalisasi bcadd skala 2, dan > 0.
+     *
+     * @throws ValidationException field amount
+     */
+    private function normalizeAmount(mixed $value): string
+    {
+        if (is_int($value)) {
+            $value = (string) $value;
+        }
+
+        if (! is_string($value)) {
+            throw ValidationException::withMessages([
+                'amount' => ['Amount kas wajib berupa teks angka desimal.'],
+            ]);
+        }
+
+        $trimmed = trim($value);
+
+        if (preg_match('/^\d+(\.\d+)?$/', $trimmed) !== 1) {
+            throw ValidationException::withMessages([
+                'amount' => ['Amount kas wajib angka desimal tanpa tanda atau eksponen.'],
+            ]);
+        }
+
+        $decimalPart = str_contains($trimmed, '.')
+            ? substr($trimmed, (int) strpos($trimmed, '.') + 1)
+            : '';
+
+        if (strlen($decimalPart) > 2) {
+            throw ValidationException::withMessages([
+                'amount' => ['Amount kas maksimal 2 digit desimal.'],
+            ]);
+        }
+
+        $normalized = bcadd($trimmed, '0', 2);
+
+        if (bccomp($normalized, '0', 2) <= 0) {
+            throw ValidationException::withMessages([
+                'amount' => ['Amount kas wajib lebih dari nol.'],
+            ]);
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Mata uang transaksi: kosong mengikuti mata uang proyek;
+     * selain itu uppercase trim non-kosong. Keberadaan di
+     * tabel currencies tidak digerbang (pola
+     * StockService::requireCurrencyCode); gerbangnya adalah
+     * snapshot kurs sesudahnya.
+     *
+     * @throws ValidationException field currency_code
+     */
+    private function resolveCurrencyCode(mixed $value, Project $project): string
+    {
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            return strtoupper(trim((string) $project->currency_code));
+        }
+
+        if (! is_string($value)) {
+            throw ValidationException::withMessages([
+                'currency_code' => ['Mata uang kas harus berupa kode teks.'],
+            ]);
+        }
+
+        return strtoupper(trim($value));
+    }
+
+    /**
+     * RabItem kas manual: kosong menjadi null. Selain
+     * direct_cost, rab_item_id terisi ditolak
+     * ValidationException field `rab_item_id` (overhead hanya
+     * level proyek; other_* tanpa alokasi RAB). direct_cost
+     * dengan rab_item_id terisi wajib RabItem tanpa trashed
+     * se-proyek dan se-company; status revisi induk tidak
+     * diperiksa (pola StockService::resolveUsableRabItem).
+     *
+     * @throws DomainException FINANCE_RAB_ITEM_NOT_USABLE
+     * @throws ValidationException field rab_item_id
+     */
+    private function resolveRabItemId(mixed $value, string $category, Project $project): ?int
+    {
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            return null;
+        }
+
+        if ($category !== FinancialTransaction::CATEGORY_DIRECT_COST) {
+            throw ValidationException::withMessages([
+                'rab_item_id' => ['Item RAB hanya boleh diisi untuk kas direct_cost.'],
+            ]);
+        }
+
+        $itemId = $this->positiveId($value);
+        $item = $itemId !== null
+            ? RabItem::query()
+                ->withoutGlobalScopes()
+                ->whereNull('deleted_at')
+                ->find($itemId)
+            : null;
+
+        if ($item === null
+            || (int) $item->project_id !== (int) $project->id
+            || (int) $item->company_id !== (int) $project->company_id) {
+            throw new DomainException('FINANCE_RAB_ITEM_NOT_USABLE');
+        }
+
+        return (int) $item->id;
+    }
+
+    /**
+     * PO kas manual opsional: kosong menjadi null; terisi
+     * wajib PO tanpa trashed milik proyek yang sama.
+     *
+     * @throws DomainException FINANCE_PURCHASE_ORDER_NOT_USABLE
+     */
+    private function resolvePurchaseOrderId(mixed $value, Project $project): ?int
+    {
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            return null;
+        }
+
+        $purchaseOrderId = $this->positiveId($value);
+        $purchaseOrder = $purchaseOrderId !== null
+            ? PurchaseOrder::query()
+                ->withoutGlobalScopes()
+                ->whereNull('deleted_at')
+                ->find($purchaseOrderId)
+            : null;
+
+        if ($purchaseOrder === null || (int) $purchaseOrder->project_id !== (int) $project->id) {
+            throw new DomainException('FINANCE_PURCHASE_ORDER_NOT_USABLE');
+        }
+
+        return (int) $purchaseOrder->id;
+    }
+
+    /**
+     * Snapshot kurs beku dari mata uang transaksi ke mata
+     * uang target pada tanggal transaksi untuk company
+     * proyek; sama mata uang selalu `1.000000` (pola
+     * CurrencyService::snapshotRate). Helper lahir di task
+     * ini dan dipakai ulang konversi proyek/alokasi task
+     * pemiliknya.
+     *
+     * @throws DomainException EXCHANGE_RATE_NOT_FOUND
+     */
+    private function snapshotRateOrFail(string $fromCurrency, string $toCurrency, string $transactionDate, int $companyId): string
+    {
+        $rate = $this->currencyService->snapshotRate(
+            $fromCurrency,
+            $toCurrency,
+            new DateTimeImmutable($transactionDate),
+            $companyId,
+        );
+
+        if ($rate === null) {
+            throw new DomainException('EXCHANGE_RATE_NOT_FOUND');
+        }
+
+        return $rate;
+    }
+
+    /**
+     * Konversi nominal ke mata uang target dengan snapshot
+     * kurs `snapshotRate` dan bcmul skala 2 tanpa toleransi
+     * pembulatan (helper lahir di task ini untuk dipakai
+     * ulang jalur alokasi Task 4-7; amount_project_currency
+     * kas manual memakai bcmul pada rate snapshot yang sama
+     * di createManual).
+     *
+     * @throws DomainException EXCHANGE_RATE_NOT_FOUND
+     */
+    private function convertAmount(string $amount, string $fromCurrency, string $toCurrency, string $transactionDate, int $companyId): string
+    {
+        $rate = $this->snapshotRateOrFail($fromCurrency, $toCurrency, $transactionDate, $companyId);
+
+        return bcmul($amount, $rate, 2);
+    }
+
+    /**
+     * Parse ketat Y-m-d pola ScheduleService::parseDate:
+     * createFromFormat '!Y-m-d' + round-trip; tanggal kalender
+     * tidak nyata (2026-02-30) ditolak, bukan rollover.
+     *
+     * @throws ValidationException field yang diberikan
+     */
+    private function parseDate(mixed $value, string $field): string
+    {
+        if ($value instanceof DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $trimmed);
+
+            if ($parsed !== false && $parsed->format('Y-m-d') === $trimmed) {
+                return $trimmed;
+            }
+        }
+
+        throw ValidationException::withMessages([
+            $field => ['Tanggal harus berformat Y-m-d.'],
+        ]);
+    }
+
+    private function findProjectForWrite(mixed $value): Project
+    {
+        $projectId = $this->positiveId($value);
+
+        if ($projectId === null) {
+            throw ValidationException::withMessages([
+                'project_id' => ['Proyek wajib dipilih.'],
+            ]);
+        }
+
+        return $this->findProject($projectId);
+    }
+
+    private function findProject(int $projectId): Project
+    {
+        // Lookup tanpa global scope konteks ambient; whereNull
+        // menolak proyek terarsip (ModelNotFound).
+        return Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->findOrFail($projectId);
+    }
+
+    /**
+     * Ambil proyek terkunci untuk penulis kas (pola
+     * StockService::lockProject): baris proyek dikunci
+     * lockForUpdate agar pemeriksaan ulang otoritatif pada
+     * angka terkunci. Wajib dipanggil di dalam DB::transaction.
+     */
+    private function lockProject(int $projectId): Project
+    {
+        /** @var Project */
+        return Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->lockForUpdate()
+            ->findOrFail($projectId);
+    }
+
+    private function assertWithinStrictScope(User $actor, Model $record): void
+    {
+        if (! $this->withinScope($actor, $record)) {
+            throw new AuthorizationException('Aktor berada di luar scope company/branch proyek kas.');
+        }
+    }
+
+    private function normalizeNullableText(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $text = trim((string) $value);
+
+        return $text === '' ? null : $text;
+    }
+
+    /**
+     * Id positif dari nilai mixed (int, float integral, atau
+     * string numerik polos); selain itu null. String eksponen
+     * ditolak regex pola existing.
+     */
+    private function positiveId(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+
+        if (is_float($value) && is_finite($value) && floor($value) === $value
+            && $value > 0 && $value <= (float) PHP_INT_MAX) {
+            return (int) $value;
+        }
+
+        if (is_string($value) && preg_match('/^\d+$/', trim($value)) === 1) {
+            $id = (int) trim($value);
+
+            return $id > 0 ? $id : null;
+        }
+
+        return null;
+    }
+}

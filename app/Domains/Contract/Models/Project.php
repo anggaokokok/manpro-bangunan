@@ -2,6 +2,7 @@
 
 namespace App\Domains\Contract\Models;
 
+use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Master\Models\Branch;
 use App\Domains\Master\Models\Client;
 use App\Domains\Master\Models\Company;
@@ -12,6 +13,7 @@ use App\Domains\Platform\Support\HasCompanyBranch;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -139,5 +141,16 @@ class Project extends Model
     public function contract(): HasOne
     {
         return $this->hasOne(Contract::class);
+    }
+
+    /**
+     * Baris ledger kas proyek (Task 1 Tahap 7), terurut id
+     * pembuatan.
+     *
+     * @return HasMany<FinancialTransaction, $this>
+     */
+    public function financialTransactions(): HasMany
+    {
+        return $this->hasMany(FinancialTransaction::class)->orderBy('id');
     }
 }

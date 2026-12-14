@@ -294,6 +294,13 @@ class PermissionCatalog
             // baru). `delete` juga tidak di-seed.
             'fieldhr.payroll-entries.view',
             'fieldhr.payroll-entries.create',
+            // Finance (Task 1 Tahap 7): hanya permission yang
+            // permukaannya ada di resource ledger kas — view
+            // (list/view), create (halaman create manual lewat
+            // service). `update`/`delete` sengaja TIDAK di-seed:
+            // ledger append-only tidak punya jalur ubah/hapus.
+            'finance.financial-transactions.view',
+            'finance.financial-transactions.create',
         ];
     }
 }

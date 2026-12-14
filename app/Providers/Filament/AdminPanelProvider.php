@@ -25,10 +25,11 @@ use App\Domains\Field\Filament\Resources\DailyReportResource;
 use App\Domains\Field\Filament\Resources\FieldSyncConflictResource;
 use App\Domains\Field\Filament\Resources\OpnamePeriodResource;
 use App\Domains\Field\Filament\Resources\ProgressEntryResource;
-use App\Domains\HSE\Filament\Resources\IncidentResource;
-use App\Domains\HSE\Filament\Resources\SafetyInspectionResource;
 use App\Domains\FieldHR\Filament\Resources\AttendanceResource;
 use App\Domains\FieldHR\Filament\Resources\PayrollEntryResource;
+use App\Domains\Finance\Filament\Resources\FinancialTransactionResource;
+use App\Domains\HSE\Filament\Resources\IncidentResource;
+use App\Domains\HSE\Filament\Resources\SafetyInspectionResource;
 use App\Domains\HSE\Filament\Resources\ToolboxMeetingResource;
 use App\Domains\Master\Filament\Resources\BranchResource;
 use App\Domains\Master\Filament\Resources\ClientResource;
@@ -151,6 +152,7 @@ class AdminPanelProvider extends PanelProvider
                 ToolboxMeetingResource::class,
                 AttendanceResource::class,
                 PayrollEntryResource::class,
+                FinancialTransactionResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

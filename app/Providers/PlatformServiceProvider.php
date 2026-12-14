@@ -50,12 +50,14 @@ use App\Domains\Field\Policies\DailyReportPolicy;
 use App\Domains\Field\Policies\FieldSyncConflictPolicy;
 use App\Domains\Field\Policies\OpnamePeriodPolicy;
 use App\Domains\Field\Policies\ProgressEntryPolicy;
-use App\Domains\HSE\Models\Incident;
-use App\Domains\HSE\Models\SafetyInspection;
 use App\Domains\FieldHR\Models\Attendance;
 use App\Domains\FieldHR\Models\PayrollEntry;
 use App\Domains\FieldHR\Policies\AttendancePolicy;
 use App\Domains\FieldHR\Policies\PayrollEntryPolicy;
+use App\Domains\Finance\Models\FinancialTransaction;
+use App\Domains\Finance\Policies\FinancialTransactionPolicy;
+use App\Domains\HSE\Models\Incident;
+use App\Domains\HSE\Models\SafetyInspection;
 use App\Domains\HSE\Models\ToolboxMeeting;
 use App\Domains\HSE\Policies\IncidentPolicy;
 use App\Domains\HSE\Policies\SafetyInspectionPolicy;
@@ -187,6 +189,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(ToolboxMeeting::class, ToolboxMeetingPolicy::class);
         Gate::policy(Attendance::class, AttendancePolicy::class);
         Gate::policy(PayrollEntry::class, PayrollEntryPolicy::class);
+        Gate::policy(FinancialTransaction::class, FinancialTransactionPolicy::class);
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),
