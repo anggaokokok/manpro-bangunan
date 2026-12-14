@@ -9,6 +9,7 @@ use App\Domains\Finance\Filament\Resources\Pages\ListFinancialTransactions;
 use App\Domains\Finance\Filament\Resources\Pages\ViewFinancialTransaction;
 use App\Domains\Finance\Models\FinancialTransaction;
 use App\Domains\Master\Models\User;
+use App\Domains\Notifications\Services\AccountingExportService;
 use App\Domains\Procurement\Models\PurchaseOrder;
 use App\Domains\Reports\Exports\FinancialTransactionExport;
 use App\Domains\Reports\Services\ReportExportService;
@@ -21,14 +22,17 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
 
@@ -51,6 +55,11 @@ use Maatwebsite\Excel\Facades\Excel;
  * Aksi header `ekspor_excel`/`ekspor_pdf` (Task 4 Tahap 8)
  * mengunduh register kas dari ReportExportService,
  * digerbang reports.exports.create; tidak pernah menulis.
+ * Aksi header `ekspor_jurnal_csv` (Task 6 Tahap 8)
+ * mengunduh jurnal CSV akuntansi dari
+ * AccountingExportService (proyeksi baca ledger, mapping
+ * config/accounting.php, tanpa status posted baru),
+ * digerbang notifications.accounting-exports.create.
  */
 class FinancialTransactionResource extends Resource
 {
@@ -376,6 +385,85 @@ class FinancialTransactionResource extends Resource
                             ['Content-Type' => 'application/pdf'],
                         );
                     }),
+                // Ekspor jurnal adalah proyeksi baca: form
+                // rentang tanggal wajib + proyek opsional
+                // (opsi read-scope lenient aktor, termasuk
+                // Closed), digerbang
+                // notifications.accounting-exports.create;
+                // service tetap memeriksa ulang scope baca
+                // dan mapping akun (fail-closed tanpa CSV
+                // parsial), tidak pernah menulis ledger.
+                Action::make('ekspor_jurnal_csv')
+                    ->label('Ekspor Jurnal CSV')
+                    ->visible(static function (): bool {
+                        $user = auth()->user();
+
+                        return $user instanceof User && $user->can('notifications.accounting-exports.create');
+                    })
+                    ->form([
+                        DatePicker::make('date_from')
+                            ->label('Tanggal awal')
+                            ->required()
+                            ->helperText('Format Y-m-d.'),
+                        DatePicker::make('date_to')
+                            ->label('Tanggal akhir')
+                            ->required()
+                            ->helperText('Format Y-m-d; tidak boleh mendahului tanggal awal.'),
+                        Select::make('project_id')
+                            ->label('Proyek')
+                            ->options(static fn (): array => self::journalProjectOptions())
+                            ->nullable()
+                            ->searchable()
+                            ->helperText('Kosong untuk seluruh proyek dalam scope baca Anda.'),
+                    ])
+                    ->action(static function (array $data): mixed {
+                        $actor = auth()->user();
+
+                        if (! $actor instanceof User || ! $actor->can('notifications.accounting-exports.create')) {
+                            abort(403);
+                        }
+
+                        $projectId = isset($data['project_id']) && $data['project_id'] !== null && $data['project_id'] !== ''
+                            ? (int) $data['project_id']
+                            : null;
+
+                        try {
+                            $csv = app(AccountingExportService::class)->journalCsv(
+                                $projectId,
+                                self::normalizeFormDate($data['date_from'] ?? null) ?? '',
+                                self::normalizeFormDate($data['date_to'] ?? null) ?? '',
+                                $actor,
+                            );
+                        } catch (AuthorizationException) {
+                            abort(403);
+                        } catch (ModelNotFoundException) {
+                            Notification::make()
+                                ->title('Proyek tidak ditemukan atau tidak lagi terbaca.')
+                                ->danger()
+                                ->send();
+
+                            return null;
+                        } catch (DomainException $e) {
+                            if ($e->getMessage() !== 'ACCOUNTING_ACCOUNT_MAPPING_MISSING') {
+                                throw $e;
+                            }
+
+                            Notification::make()
+                                ->title('Mapping akun jurnal untuk satu kategori dalam rentang belum terisi pada konfigurasi accounting (ACCOUNTING_ACCOUNT_MAPPING_MISSING); ekspor dibatalkan tanpa berkas.')
+                                ->danger()
+                                ->send();
+
+                            return null;
+                        }
+
+                        return response()->streamDownload(
+                            static function () use ($csv): void {
+                                echo $csv;
+                            },
+                            'jurnal-'.now()->format('Ymd').'.csv',
+                            ['Content-Type' => 'text/csv'],
+                        );
+                    }),
             ])
             ->actions([
                 ViewAction::make(),
@@ -421,6 +509,49 @@ class FinancialTransactionResource extends Resource
             'create' => CreateFinancialTransaction::route('/create'),
             'view' => ViewFinancialTransaction::route('/{record}'),
         ];
+    }
+
+    /**
+     * Opsi proyek untuk ekspor jurnal: proyek dalam scope
+     * baca lenient aktor (pola projectOptions halaman
+     * laporan: aktor platform tanpa filter; aktor terikat
+     * hanya company-nya, dan bila terikat cabang hanya
+     * baris branch-nya sendiri atau level company).
+     * Proyek Closed tetap masuk opsi (jurnal historis);
+     * AccountingExportService memeriksa ulang scope sebelum
+     * membaca kas.
+     *
+     * @return array<int, string>
+     */
+    private static function journalProjectOptions(): array
+    {
+        $query = Project::query()
+            ->withoutGlobalScopes()
+            ->whereNull('deleted_at')
+            ->orderBy('code')
+            ->orderBy('id');
+
+        $actor = auth()->user();
+
+        if ($actor instanceof User && $actor->company_id !== null) {
+            $query->where('company_id', (int) $actor->company_id);
+
+            if ($actor->branch_id !== null) {
+                $actorBranchId = (int) $actor->branch_id;
+
+                $query->where(static function (Builder $query) use ($actorBranchId): void {
+                    $query->whereNull('branch_id')
+                        ->orWhere('branch_id', $actorBranchId);
+                });
+            }
+        }
+
+        $options = [];
+        foreach ($query->get() as $project) {
+            $options[(int) $project->id] = trim(((string) $project->code).' - '.((string) $project->name));
+        }
+
+        return $options;
     }
 
     /**

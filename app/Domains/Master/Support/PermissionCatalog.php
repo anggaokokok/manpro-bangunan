@@ -343,6 +343,12 @@ class PermissionCatalog
             // lahir lewat dispatcher/scan — tidak ada permission
             // create/update/delete untuk log.
             'notifications.notification-logs.view',
+            // Notifications ekspor jurnal (Task 6 Tahap 8): hanya
+            // permission buat ekspor jurnal CSV baca turunan dari
+            // ledger kas dengan mapping config/accounting.php.
+            // Ekspor tidak pernah menulis/menandai posted; scope
+            // baris tetap scope baca lenient aktor di service-nya.
+            'notifications.accounting-exports.create',
         ];
     }
 }
