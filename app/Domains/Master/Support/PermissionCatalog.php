@@ -338,6 +338,11 @@ class PermissionCatalog
             // resource pemilik; scope baris tetap scope baca
             // lenient aktor pada service-nya.
             'reports.exports.create',
+            // Notifications log (Task 5 Tahap 8): hanya permission
+            // view resource baca log notifikasi. Baris log hanya
+            // lahir lewat dispatcher/scan — tidak ada permission
+            // create/update/delete untuk log.
+            'notifications.notification-logs.view',
         ];
     }
 }

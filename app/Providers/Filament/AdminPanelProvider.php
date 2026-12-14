@@ -47,6 +47,7 @@ use App\Domains\Master\Filament\Resources\UserResource;
 use App\Domains\Master\Filament\Resources\WorkerResource;
 use App\Domains\Master\Filament\Resources\WorkItemCategoryResource;
 use App\Domains\Master\Filament\Resources\WorkItemResource;
+use App\Domains\Notifications\Filament\Resources\NotificationLogResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalChainConfigResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalDelegationResource;
 use App\Domains\Platform\Approvals\Filament\Resources\ApprovalRequestResource;
@@ -160,6 +161,7 @@ class AdminPanelProvider extends PanelProvider
                 PayrollEntryResource::class,
                 FinancialTransactionResource::class,
                 InvoiceResource::class,
+                NotificationLogResource::class,
             ])
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([

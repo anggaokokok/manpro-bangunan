@@ -35,4 +35,14 @@ return [
         ],
     ],
 
+    // Gateway WhatsApp swappable (Task 5 Tahap 8): kredensial HANYA
+    // dari env operator — placeholder di .env.example bukan sungguhan.
+    // Driver 'fake' dipakai test; produksi memakai 'http'.
+    'whatsapp' => [
+        'driver' => env('WHATSAPP_DRIVER', 'http'),
+        'base_url' => env('WHATSAPP_BASE_URL', ''),
+        'token' => env('WHATSAPP_TOKEN', ''),
+        'timeout' => (int) env('WHATSAPP_TIMEOUT', 10),
+    ],
+
 ];

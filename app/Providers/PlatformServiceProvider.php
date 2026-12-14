@@ -75,6 +75,12 @@ use App\Domains\Master\Policies\BranchPolicy;
 use App\Domains\Master\Policies\CompanyPolicy;
 use App\Domains\Master\Policies\RolePolicy;
 use App\Domains\Master\Policies\UserPolicy;
+use App\Domains\Notifications\Console\ScanNotificationsCommand;
+use App\Domains\Notifications\Contracts\WhatsAppGateway;
+use App\Domains\Notifications\Drivers\FakeWhatsAppGateway;
+use App\Domains\Notifications\Drivers\HttpWhatsAppGateway;
+use App\Domains\Notifications\Models\NotificationLog;
+use App\Domains\Notifications\Policies\NotificationLogPolicy;
 use App\Domains\Platform\Approvals\Models\ApprovalChainConfig;
 use App\Domains\Platform\Approvals\Models\ApprovalDelegation;
 use App\Domains\Platform\Approvals\Models\ApprovalRequest;
@@ -134,6 +140,16 @@ class PlatformServiceProvider extends ServiceProvider
     {
         $this->app->singleton(CompanyContext::class);
         $this->app->singleton(ApprovalSubjectHandlerRegistry::class);
+        // Gateway WhatsApp swappable (Task 5 Tahap 8): driver fake
+        // hanya untuk test/config eksplisit; default http. Test
+        // mengikat fake secara eksplisit lewat app()->instance(...)
+        // walau config default http.
+        $this->app->bind(
+            WhatsAppGateway::class,
+            static fn (): WhatsAppGateway => config('services.whatsapp.driver') === 'fake'
+                ? app(FakeWhatsAppGateway::class)
+                : app(HttpWhatsAppGateway::class),
+        );
     }
 
     /**
@@ -197,6 +213,7 @@ class PlatformServiceProvider extends ServiceProvider
         Gate::policy(FinancialTransaction::class, FinancialTransactionPolicy::class);
         Gate::policy(Invoice::class, InvoicePolicy::class);
         Gate::policy(InvoiceLine::class, InvoiceLinePolicy::class);
+        Gate::policy(NotificationLog::class, NotificationLogPolicy::class);
         app(ApprovalSubjectHandlerRegistry::class)->register(
             RabRevision::class,
             app(RabRevisionApprovalHandler::class),
@@ -218,7 +235,7 @@ class PlatformServiceProvider extends ServiceProvider
         );
 
         if ($this->app->runningInConsole()) {
-            $this->commands([BackupCommand::class, RestoreTestCommand::class]);
+            $this->commands([BackupCommand::class, RestoreTestCommand::class, ScanNotificationsCommand::class]);
         }
 
         Gate::before(function (mixed $user, string $ability): ?bool {
