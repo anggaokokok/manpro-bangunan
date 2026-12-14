@@ -314,6 +314,11 @@ class PermissionCatalog
             // tidak pernah menulis; angka actual diturunkan
             // BudgetActualService read-only dari ledger pemiliknya.
             'finance.budget-actual.view',
+            // Reports kurva-S (Task 1 Tahap 8): hanya permission
+            // view halaman baca kurva-S aktual dan deviasi.
+            // Halaman tidak pernah menulis; kurva rencana dan
+            // biaya dibaca dari service pemiliknya.
+            'reports.curve.view',
         ];
     }
 }

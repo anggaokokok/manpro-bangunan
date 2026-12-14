@@ -65,6 +65,7 @@ use App\Domains\Quality\Filament\Resources\LabTestResource;
 use App\Domains\Quality\Filament\Resources\NonConformanceResource;
 use App\Domains\Quality\Filament\Resources\QualityInspectionResource;
 use App\Domains\Quality\Filament\Resources\QualityPlanResource;
+use App\Domains\Reports\Filament\Pages\SCurvePage;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -161,6 +162,7 @@ class AdminPanelProvider extends PanelProvider
             ->pages([
                 Dashboard::class,
                 BudgetActualPage::class,
+                SCurvePage::class,
             ])
             ->discoverWidgets(in: app_path('Filament/Widgets'), for: 'App\Filament\Widgets')
             ->widgets([
