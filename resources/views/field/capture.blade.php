@@ -2,27 +2,47 @@
 <html lang="id">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="theme-color" content="#111827">
     <link rel="manifest" href="/manifest.webmanifest">
     <title>ManPro Lapangan — Tangkap Laporan</title>
     <style>
-        body { font-family: system-ui, sans-serif; margin: 1rem; max-width: 52rem; }
+        body { font-family: system-ui, sans-serif; margin: 1rem; max-width: 52rem; line-height: 1.5; color: #111827; padding-bottom: 2rem; }
         label { display: block; margin-top: .75rem; font-weight: 600; }
-        input, select, textarea { width: 100%; margin-top: .25rem; padding: .4rem; box-sizing: border-box; }
+        input, select, textarea, button { min-height: 48px; box-sizing: border-box; font-size: 1rem; }
+        input, select, textarea { width: 100%; margin-top: .25rem; padding: .5rem; }
         fieldset { margin-top: 1rem; }
-        button { margin-top: 1rem; padding: .5rem 1rem; }
-        .row { border: 1px solid #d1d5db; padding: .75rem; margin-top: .75rem; }
-        .conflict { color: #b91c1c; font-weight: 600; }
+        button { margin-top: 1rem; padding: .5rem 1rem; cursor: pointer; }
+        :focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+        .pwa-header { background: #111827; color: #f9fafb; margin: -1rem -1rem 1rem; padding: 1rem; }
+        .pwa-header h1 { margin: 0; font-size: 1.25rem; line-height: 1.3; }
+        .pwa-header p { margin: .25rem 0 0; color: #d1d5db; }
+        .pwa-required-note { margin: .5rem 0 0; font-size: .875rem; color: #6b7280; }
+        .pwa-connection { margin: 0 0 1rem; padding: .625rem .75rem; border: 1px solid #86efac; border-radius: .5rem; background: #f0fdf4; color: #14532d; font-weight: 600; }
+        .pwa-connection.is-offline { border-color: #fca5a5; background: #fef2f2; color: #991b1b; }
+        .pwa-actions { position: sticky; bottom: 0; margin-top: 1rem; padding: .75rem 0 env(safe-area-inset-bottom); border-top: 1px solid #d1d5db; background: #ffffff; }
+        .pwa-actions button { margin-top: .5rem; }
+        .pwa-actions-help { margin: .5rem 0 0; font-size: .875rem; color: #6b7280; }
+        .pwa-status { margin-top: 1rem; padding: .75rem; border: 1px solid #eab308; border-radius: .5rem; background: #fef9c3; color: #713f12; font-weight: 600; }
+        .pwa-status:empty { display: none; }
+        .pwa-queue-summary { margin-top: 1rem; font-weight: 600; color: #374151; }
+        .pwa-file-name { display: block; margin-top: .25rem; font-size: .875rem; font-weight: 400; color: #374151; overflow-wrap: anywhere; }
+        .pwa-clear-form { background: #ffffff; }
+        .row { border: 1px solid #9ca3af; border-radius: .5rem; background: #f9fafb; padding: .75rem; margin-top: .75rem; }
+        .conflict { display: inline-block; padding: .125rem .375rem; border: 1px solid #f87171; border-radius: .375rem; background: #fef2f2; color: #991b1b; font-weight: 600; }
     </style>
 </head>
 <body>
-    <h1>ManPro Lapangan</h1>
-    <p>Pengukur default: {{ $actorName }}</p>
+    <header class="pwa-header">
+        <h1>ManPro Lapangan</h1>
+        <p>Dicatat oleh: {{ $actorName }}</p>
+    </header>
+    <p id="pwaConnection" class="pwa-connection" role="status">Online — laporan bisa dikirim ke kantor</p>
 
     <form id="captureForm">
-        <label for="projectSelect">Proyek</label>
+        <p class="pwa-required-note">* Wajib diisi</p>
+        <label for="projectSelect">Proyek *</label>
         <select id="projectSelect" required>
             <option value="">— Pilih proyek —</option>
             @foreach ($projectsData as $project)
@@ -30,46 +50,51 @@
             @endforeach
         </select>
 
-        <label for="reportDate">Tanggal laporan</label>
+        <label for="reportDate">Tanggal laporan *</label>
         <input type="date" id="reportDate" required>
 
         <label for="weather">Cuaca</label>
-        <input type="text" id="weather">
+        <input type="text" id="weather" placeholder="Cerah, berawan, hujan, dsb.">
 
         <label for="workSummary">Ringkasan pekerjaan</label>
-        <textarea id="workSummary" rows="3"></textarea>
+        <textarea id="workSummary" rows="3" placeholder="Contoh: galian pondasi selesai 80%, pengecoran mulai besok"></textarea>
 
         <label for="obstacles">Kendala</label>
-        <textarea id="obstacles" rows="2"></textarea>
+        <textarea id="obstacles" rows="2" placeholder="Kendala hari ini, atau tulis tidak ada"></textarea>
 
         <label for="instructions">Instruksi</label>
-        <textarea id="instructions" rows="2"></textarea>
+        <textarea id="instructions" rows="2" placeholder="Arahan lanjutan untuk tim"></textarea>
 
         <fieldset>
-            <legend>Progres</legend>
+            <legend>Progres pekerjaan</legend>
             <div id="progressRows"></div>
-            <button type="button" id="addProgress">Tambah baris progres</button>
+            <button type="button" id="addProgress">Tambah baris progres pekerjaan</button>
         </fieldset>
 
         <fieldset>
-            <legend>Manpower</legend>
+            <legend>Tenaga kerja</legend>
             <div id="manpowerRows"></div>
-            <button type="button" id="addManpower">Tambah baris manpower</button>
+            <button type="button" id="addManpower">Tambah baris tenaga kerja</button>
         </fieldset>
 
         <fieldset>
-            <legend>Equipment</legend>
+            <legend>Peralatan</legend>
             <div id="equipmentRows"></div>
-            <button type="button" id="addEquipment">Tambah baris equipment</button>
+            <button type="button" id="addEquipment">Tambah baris peralatan</button>
         </fieldset>
 
-        <button type="button" id="saveOffline">Simpan offline</button>
-        <button type="button" id="syncNow">Sinkronkan</button>
+        <div class="pwa-actions">
+            <button type="button" id="saveOffline">Simpan di HP (offline)</button>
+            <button type="button" id="syncNow">Kirim ke kantor</button>
+            <button type="button" id="pwaClearForm" class="pwa-clear-form">Laporan baru (kosongkan form)</button>
+            <p class="pwa-actions-help">Simpan dulu di HP; kirim ke kantor saat ada sinyal.</p>
+        </div>
     </form>
 
-    <p id="syncStatus" role="status"></p>
+    <p id="syncStatus" class="pwa-status" role="status"></p>
 
     <h2>Antrean offline</h2>
+    <p id="pwaQueueSummary" class="pwa-queue-summary" role="status">Belum ada laporan tersimpan di HP.</p>
     <ul id="queueList"></ul>
 
     <script type="application/json" id="field-data">@json($projectsData)</script>
@@ -188,10 +213,10 @@
                 const row = select.closest('.row');
                 const kind = row.querySelector('[data-role="manpower_kind"]').value;
                 const options = !project ? [] : (kind === 'subcontractor' ? project.subcontractors : project.workers);
-                fillOptions(select, options, '— Pilih —');
+                fillOptions(select, options, '— Pilih pekerja / subkontraktor —');
             });
             document.querySelectorAll('[data-role="equipment_id"]').forEach((select) => {
-                fillOptions(select, project ? project.equipment : [], '— Pilih equipment —');
+                fillOptions(select, project ? project.equipment : [], '— Pilih peralatan —');
             });
         }
 
@@ -204,10 +229,15 @@
                 <label>Tanggal progres <input type="date" data-role="progress_date" value="${reportDate}"></label>
                 <label>Volume periode <input type="text" inputmode="decimal" data-role="period_volume" required></label>
                 <label>Pengukur <input type="text" data-role="measured_by_label" value="${OWNER.measured_by_name}" readonly></label>
-                <label>Foto sebelum <input type="file" data-file-type="photo_before" accept="image/*" capture="environment"></label>
-                <label>Foto saat pelaksanaan <input type="file" data-file-type="photo_during" accept="image/*" capture="environment"></label>
-                <label>Foto sesudah <input type="file" data-file-type="photo_after" accept="image/*" capture="environment"></label>
-                <label>Backup quantity <input type="file" data-file-type="backup_quantity" accept="image/*,.pdf"></label>`;
+                <label>Foto sebelum <input type="file" data-file-type="photo_before" accept="image/*" capture="environment"><span class="pwa-file-name"></span></label>
+                <label>Foto saat pelaksanaan <input type="file" data-file-type="photo_during" accept="image/*" capture="environment"><span class="pwa-file-name"></span></label>
+                <label>Foto sesudah <input type="file" data-file-type="photo_after" accept="image/*" capture="environment"><span class="pwa-file-name"></span></label>
+                <label>Bukti volume (foto/PDF) <input type="file" data-file-type="backup_quantity" accept="image/*,.pdf"><span class="pwa-file-name"></span></label>`;
+            const removeProgress = document.createElement('button');
+            removeProgress.type = 'button';
+            removeProgress.textContent = 'Hapus baris';
+            removeProgress.addEventListener('click', () => row.remove());
+            row.appendChild(removeProgress);
             document.getElementById('progressRows').appendChild(row);
             refreshRowSelects();
         }
@@ -217,13 +247,18 @@
             row.className = 'row';
             row.innerHTML = `
                 <label>Jenis <select data-role="manpower_kind">
-                    <option value="worker">Worker</option>
-                    <option value="subcontractor">Subkon</option>
+                    <option value="worker">Pekerja</option>
+                    <option value="subcontractor">Subkontraktor</option>
                 </select></label>
-                <label>Personel <select data-role="manpower_person"></select></label>
-                <label>Headcount <input type="number" min="1" value="1" data-role="headcount"></label>
-                <label>Trade <input type="text" data-role="trade"></label>`;
+                <label>Nama pekerja / subkontraktor <select data-role="manpower_person"></select></label>
+                <label>Jumlah orang <input type="number" min="1" value="1" data-role="headcount"></label>
+                <label>Keahlian <input type="text" data-role="trade"></label>`;
             row.querySelector('[data-role="manpower_kind"]').addEventListener('change', refreshRowSelects);
+            const removeManpower = document.createElement('button');
+            removeManpower.type = 'button';
+            removeManpower.textContent = 'Hapus baris';
+            removeManpower.addEventListener('click', () => row.remove());
+            row.appendChild(removeManpower);
             document.getElementById('manpowerRows').appendChild(row);
             refreshRowSelects();
         }
@@ -232,9 +267,14 @@
             const row = document.createElement('div');
             row.className = 'row';
             row.innerHTML = `
-                <label>Equipment <select data-role="equipment_id"></select></label>
+                <label>Peralatan <select data-role="equipment_id"></select></label>
                 <label>Jam operasi <input type="text" inputmode="decimal" data-role="operating_hours"></label>
                 <label>Catatan <input type="text" data-role="notes"></label>`;
+            const removeEquipment = document.createElement('button');
+            removeEquipment.type = 'button';
+            removeEquipment.textContent = 'Hapus baris';
+            removeEquipment.addEventListener('click', () => row.remove());
+            row.appendChild(removeEquipment);
             document.getElementById('equipmentRows').appendChild(row);
             refreshRowSelects();
         }
@@ -304,7 +344,7 @@
                 if (personId === 0 && trade === '' && headcountRaw === '1') continue;
                 const headcount = Number(headcountRaw);
                 if (personId === 0 || !Number.isInteger(headcount) || headcount < 1) {
-                    setStatus('Baris manpower belum lengkap: personel dan headcount (>= 1) wajib terisi bila baris punya isi. Item tidak disimpan — lengkapi atau kosongkan baris itu.');
+                    setStatus('Baris tenaga kerja belum lengkap: nama pekerja/subkontraktor dan jumlah orang (minimal 1) wajib terisi bila baris punya isi. Item tidak disimpan — lengkapi atau kosongkan baris itu.');
                     return null;
                 }
                 manpower.push({
@@ -325,7 +365,7 @@
                 const notes = row.querySelector('[data-role="notes"]').value.trim();
                 if (equipmentId === 0 && hours === '' && notes === '') continue;
                 if (equipmentId === 0 || hours === '') {
-                    setStatus('Baris equipment belum lengkap: equipment dan jam operasi wajib terisi bila baris punya isi. Item tidak disimpan — lengkapi atau kosongkan baris itu.');
+                    setStatus('Baris peralatan belum lengkap: peralatan dan jam operasi wajib terisi bila baris punya isi. Item tidak disimpan — lengkapi atau kosongkan baris itu.');
                     return null;
                 }
                 equipment.push({
@@ -356,22 +396,46 @@
             };
         }
 
+        // Peta penjelasan reason code server untuk manusia;
+        // kode asli tetap ditampilkan di belakang penjelasan
+        // dan item.reason di IndexedDB tidak diubah.
+        const REASON_LABELS = {
+            PROGRESS_VOLUME_EXCEEDED: 'Volume progres melebihi yang tersedia pada opname/periode terkait',
+            AUTHORIZATION_FAILED: 'Tidak berhak mengirim laporan ini — hubungi kantor',
+        };
+
         function renderQueue(items) {
             const list = document.getElementById('queueList');
             list.innerHTML = '';
+            if (items.length === 0) {
+                const empty = document.createElement('li');
+                empty.className = 'pwa-queue-empty';
+                empty.textContent = 'Belum ada laporan tersimpan di HP.';
+                list.appendChild(empty);
+                return;
+            }
             items.forEach((item) => {
                 const li = document.createElement('li');
+                const project = PROJECTS.find((candidate) => Number(candidate.id) === Number(item.fields?.project_id));
+                const projectLabel = project ? `${project.code} — ${project.name}` : 'Proyek';
+                const entries = Array.isArray(item.entries) ? item.entries : [];
+                const fileCount = entries.reduce(
+                    (total, entry) => total + (Array.isArray(entry?.files) ? entry.files.length : 0), 0);
+                const statusLabel = item.status === 'conflict' ? 'Perlu diperiksa kantor' : 'Menunggu dikirim';
                 const reason = item.status === 'conflict' && item.reason
-                    ? ` — konflik: ${item.reason}` : '';
+                    ? ` — ${REASON_LABELS[item.reason] ?? 'Gagal diproses server'} (${item.reason})` : '';
                 const span = document.createElement('span');
                 if (item.status === 'conflict') span.className = 'conflict';
-                span.textContent = `${item.client_uuid.slice(0, 8)}… · ${item.fields.report_date} · `
-                    + `${item.entries.length} entry · ${item.status}${reason}`;
+                span.textContent = `${projectLabel} · ${item.fields?.report_date ?? ''} · `
+                    + `${entries.length} progres · ${fileCount} file · ${statusLabel}${reason}`;
                 li.appendChild(span);
                 const del = document.createElement('button');
                 del.type = 'button';
-                del.textContent = 'Hapus';
+                del.textContent = 'Hapus antrean';
                 del.addEventListener('click', () => {
+                    if (!window.confirm('Hapus laporan ini dari antrean HP? Foto yang belum terkirim ikut terhapus permanen.')) {
+                        return;
+                    }
                     deleteItem(item.client_uuid).then(renderQueueFromDb);
                 });
                 li.appendChild(document.createTextNode(' '));
@@ -464,10 +528,10 @@
                 .then((items) => {
                     const pending = items.filter((item) => isOwnItem(item) && item.status === 'pending');
                     if (pending.length === 0) {
-                        setStatus('Tidak ada antrean pending.');
+                        setStatus('Belum ada laporan yang menunggu dikirim.');
                         return null;
                     }
-                    setStatus('Menyinkronkan ' + pending.length + ' item…');
+                    setStatus('Mengirim ' + pending.length + ' laporan ke kantor…');
                     const token = document.querySelector('meta[name="csrf-token"]').content;
                     return fetch('/field-sync/batch', {
                         method: 'POST',
@@ -479,14 +543,23 @@
                             throw new Error('HTTP ' + response.status);
                         }
                         return response.json();
-                    }).then((data) => applyResults(data.results || [], pending))
-                        .then(() => setStatus('Sinkron selesai.'));
+                    }).then((data) => {
+                        const results = data.results || [];
+                        const sent = results.filter((result) => result.status === 'created' || result.status === 'replayed').length;
+                        const conflicts = results.filter((result) => result.status === 'conflict').length;
+
+                        return applyResults(results, pending).then(() => {
+                            setStatus(conflicts > 0
+                                ? 'Selesai sebagian: ' + sent + ' terkirim, ' + conflicts + ' konflik dan tetap tersimpan untuk diperiksa kantor.'
+                                : 'Sinkron selesai.');
+                        });
+                    });
                 })
                 .then(renderQueueFromDb)
                 .catch(() => {
                     // Kegagalan jaringan membiarkan seluruh
                     // antrean pending apa adanya.
-                    setStatus('Sinkron gagal (jaringan). Antrean pending dipertahankan.');
+                    setStatus('Tidak ada sinyal. Laporan tetap tersimpan di HP.');
                     return renderQueueFromDb();
                 });
         }
@@ -498,17 +571,31 @@
                 return;
             }
             if (!item.fields.project_id || !item.fields.report_date) {
-                setStatus('Proyek dan tanggal laporan wajib terisi.');
+                setStatus('Pilih proyek dan isi tanggal laporan terlebih dahulu.');
                 return;
             }
             // client_uuid dibuat sekali di sini dan stabil pada
             // semua retry selama item antrean hidup.
             putItem(item).then(renderQueueFromDb).then(() => {
-                setStatus('Tersimpan offline: ' + item.client_uuid.slice(0, 8) + '…');
+                setStatus('Tersimpan di HP untuk ' + item.fields.report_date + ' (belum terkirim).');
             });
         });
 
-        document.getElementById('syncNow').addEventListener('click', syncPending);
+        // Pembungkus presentasional tombol manual: syncPending()
+        // mengembalikan Promise (rantai allItems().then(...)),
+        // jadi tombol dapat dinonaktifkan selama pengiriman
+        // manual berjalan dan selalu diaktifkan kembali.
+        async function pwaManualSync() {
+            const button = document.getElementById('syncNow');
+            button.disabled = true;
+            try {
+                await syncPending();
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        document.getElementById('syncNow').addEventListener('click', pwaManualSync);
         document.getElementById('addProgress').addEventListener('click', addProgressRow);
         document.getElementById('addManpower').addEventListener('click', addManpowerRow);
         document.getElementById('addEquipment').addEventListener('click', addEquipmentRow);
@@ -542,6 +629,92 @@
                 return null;
             })
             .catch(() => setStatus('IndexedDB tidak tersedia di browser ini.'));
+    </script>
+    <script>
+        // Blok PRESENTASIONAL saja (Task poles UX): banner koneksi,
+        // ringkasan antrean dari DOM, nama file terpilih, dan reset
+        // form. Blok ini tidak menyentuh IndexedDB, payload,
+        // token, maupun jaringan — semua logika itu tetap di
+        // script utama di atas apa adanya.
+        function pwaUpdateConnection() {
+            const banner = document.getElementById('pwaConnection');
+            if (!banner) return;
+            const online = navigator.onLine;
+            banner.textContent = online
+                ? 'Online — laporan bisa dikirim ke kantor'
+                : 'Offline — laporan tersimpan aman di HP';
+            banner.classList.toggle('is-offline', !online);
+        }
+
+        pwaUpdateConnection();
+        window.addEventListener('online', pwaUpdateConnection);
+        window.addEventListener('offline', pwaUpdateConnection);
+
+        // Nama file terpilih di samping inputnya (delegasi
+        // change murni presentasional; Blob tidak dibaca di sini).
+        document.addEventListener('change', (event) => {
+            const input = event.target.closest ? event.target.closest('[data-file-type]') : null;
+            if (!input) return;
+            const label = input.closest('label');
+            const nameSpan = label ? label.querySelector('.pwa-file-name') : null;
+            if (nameSpan) {
+                nameSpan.textContent = input.files && input.files[0] ? input.files[0].name : '';
+            }
+        });
+
+        // Ringkasan antrean dari DOM: item konflik menandai
+        // span.conflict; sisanya (selain baris empty-state)
+        // adalah laporan yang menunggu dikirim.
+        function pwaUpdateQueueSummary() {
+            const summary = document.getElementById('pwaQueueSummary');
+            const list = document.getElementById('queueList');
+            if (!summary || !list) return;
+            const conflicts = list.querySelectorAll('li .conflict').length;
+            const total = list.querySelectorAll('li:not(.pwa-queue-empty)').length;
+            const pending = Math.max(total - conflicts, 0);
+            if (total === 0) {
+                summary.textContent = 'Belum ada laporan tersimpan di HP.';
+            } else if (conflicts > 0) {
+                summary.textContent = pending + ' laporan menunggu dikirim · ' + conflicts + ' perlu diperiksa kantor.';
+            } else {
+                summary.textContent = pending === 1
+                    ? '1 laporan menunggu dikirim.'
+                    : pending + ' laporan menunggu dikirim.';
+            }
+        }
+
+        const pwaQueueList = document.getElementById('queueList');
+        if (pwaQueueList && 'MutationObserver' in window) {
+            new MutationObserver(pwaUpdateQueueSummary).observe(pwaQueueList, { childList: true, subtree: true });
+        }
+        pwaUpdateQueueSummary();
+
+        // Reset form presentasional: antrean tersimpan di HP
+        // tidak diubah sama sekali.
+        function pwaClearForm() {
+            const hasFile = [...document.querySelectorAll('#captureForm [data-file-type]')]
+                .some((input) => input.files && input.files.length > 0);
+            const hasText = ['projectSelect', 'weather', 'workSummary', 'obstacles', 'instructions']
+                .some((id) => document.getElementById(id).value.trim() !== '');
+            const hasRowValue = [...document.querySelectorAll('#progressRows [data-role="rab_item_id"], #progressRows [data-role="period_volume"], #manpowerRows [data-role="manpower_person"], #manpowerRows [data-role="trade"], #equipmentRows [data-role="equipment_id"], #equipmentRows [data-role="operating_hours"], #equipmentRows [data-role="notes"]')]
+                .some((input) => input.value.trim() !== '');
+            if ((hasFile || hasText || hasRowValue)
+                && !window.confirm('Kosongkan form laporan ini? Teks dan foto yang belum disimpan akan hilang dari form. Laporan yang sudah tersimpan di antrean HP tidak berubah.')) {
+                return;
+            }
+            document.getElementById('captureForm').reset();
+            document.getElementById('progressRows').innerHTML = '';
+            document.getElementById('manpowerRows').innerHTML = '';
+            document.getElementById('equipmentRows').innerHTML = '';
+            document.getElementById('reportDate').value = new Date().toISOString().slice(0, 10);
+            addProgressRow();
+            setStatus('Draft form dikosongkan. Laporan yang sudah tersimpan di antrean HP tetap ada.');
+        }
+
+        const pwaClearButton = document.getElementById('pwaClearForm');
+        if (pwaClearButton) {
+            pwaClearButton.addEventListener('click', pwaClearForm);
+        }
     </script>
 </body>
 </html>

@@ -55,6 +55,70 @@ class FieldPwaCaptureTest extends TestCase
             ->assertDontSee($closedProject->code);
     }
 
+    public function test_capture_page_has_field_friendly_labels_and_presentational_contracts(): void
+    {
+        [$company, $branch, $project, $closedProject, $actor] = $this->scenario();
+        $this->useCompanyContext($actor);
+
+        $this->actingAs($actor)->get('/field/capture')
+            ->assertOk()
+            // ID lama tetap utuh
+            ->assertSee('captureForm')
+            ->assertSee('projectSelect')
+            ->assertSee('reportDate')
+            ->assertSee('weather')
+            ->assertSee('workSummary')
+            ->assertSee('obstacles')
+            ->assertSee('instructions')
+            ->assertSee('progressRows')
+            ->assertSee('addProgress')
+            ->assertSee('manpowerRows')
+            ->assertSee('addManpower')
+            ->assertSee('equipmentRows')
+            ->assertSee('addEquipment')
+            ->assertSee('saveOffline')
+            ->assertSee('syncNow')
+            ->assertSee('syncStatus')
+            ->assertSee('queueList')
+            ->assertSee('field-data')
+            // Kelas/id presentasional baru
+            ->assertSee('pwa-actions')
+            ->assertSee('pwa-header')
+            ->assertSee('pwaConnection')
+            ->assertSee('pwaQueueSummary')
+            ->assertSee('pwaClearForm')
+            ->assertSee('pwa-status')
+            // Teks manusiawi baru
+            ->assertSee('Dicatat oleh:')
+            ->assertSee('* Wajib diisi')
+            ->assertSee('Simpan di HP')
+            ->assertSee('Kirim ke kantor')
+            ->assertSee('Hapus baris')
+            ->assertSee('Laporan baru')
+            ->assertSee('Belum ada laporan yang menunggu dikirim.')
+            ->assertSee('Tidak ada sinyal. Laporan tetap tersimpan di HP.')
+            ->assertSee('Pilih proyek dan isi tanggal laporan terlebih dahulu.')
+            ->assertSee('Tersimpan di HP untuk')
+            ->assertSee('Bukti volume (foto/PDF)')
+            ->assertSee('Nama pekerja / subkontraktor')
+            ->assertSee('window.confirm')
+            // Atribut kontrak kamera/berkas
+            ->assertSee('capture="environment"', false)
+            ->assertSee('accept="image/*,.pdf"', false)
+            ->assertSee('viewport-fit=cover')
+            // Fungsi kritis lama tetap ada
+            ->assertSee('syncPending')
+            ->assertSee('buildFormData')
+            ->assertSee('renderQueueFromDb')
+            ->assertSee('collectItem')
+            ->assertSee('isOwnItem')
+            // Marker CSS/JS presentasional
+            ->assertSee('min-height: 48px')
+            ->assertSee(':focus-visible')
+            ->assertSee('pwaUpdateConnection')
+            ->assertSee('pwaClearForm');
+    }
+
     public function test_pwa_manifest_and_service_worker_exist_with_safe_scope(): void
     {
         $manifest = json_decode(File::get(public_path('manifest.webmanifest')), true);
