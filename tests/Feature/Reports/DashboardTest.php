@@ -32,6 +32,7 @@ use Database\Seeders\RolesPermissionsSeeder;
 use DateTimeImmutable;
 use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -187,7 +188,7 @@ class DashboardTest extends TestCase
 
         $this->assertSame(['PRJ-ZZZ', 'PRJ-MMM', 'PRJ-AAA'], array_column($rows, 'project_code'));
         $this->assertSame(
-            ['project_id', 'project_code', 'project_name', 'currency_code', 'schedule_variance_percent', 'cost_variance_amount', 'actual_cumulative_percent', 'last_invoice_number', 'last_invoice_date', 'pending_approval_count'],
+            ['project_id', 'project_code', 'project_name', 'currency_code', 'schedule_variance_percent', 'cost_variance_amount', 'actual_cumulative_percent', 'last_invoice_number', 'last_invoice_date', 'pending_approval_count', 'end_date'],
             array_keys($rows[0]),
         );
         $this->assertSame('-18.0000', $rows[0]['schedule_variance_percent']);
@@ -357,6 +358,127 @@ class DashboardTest extends TestCase
         $this->assertFalse(AttentionProjectsWidget::canView());
     }
 
+    public function test_stats_widget_renders_formatted_money_header_and_secondary_currency_chip(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $actor] = $this->companyWithBranch('DSW');
+        $company->update(['name' => 'PT Dashboard Demo']);
+        $actor->update(['name' => 'Direksi Demo']);
+        $project = $this->makeProject($company, $branch, 'PRJ-DSW');
+        $contract = $this->makeContract($project, '100000000.00', 'IDR', 'CTR-DSW');
+        $sourceRevision = RabRevision::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'project_id' => $project->id,
+        ]);
+        ContractAmendment::factory()->create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'contract_id' => $contract->id,
+            'source_rab_revision_id' => $sourceRevision->id, 'rab_revision_id' => null,
+            'change_amount' => '5000000.00', 'status' => ContractAmendment::STATUS_APPROVED,
+        ]);
+        $usdProject = $this->makeProject($company, $branch, 'PRJ-DUS', currency: 'USD');
+        $this->makeContract($usdProject, '250000.00', 'USD', 'CTR-DUS');
+        $actor->givePermissionTo(['reports.dashboard.view']);
+        $this->actingAs($actor);
+
+        Livewire::test(DashboardStatsWidget::class)
+            ->assertSee('Ringkasan Direksi')
+            ->assertSee('Direksi Demo')
+            ->assertSee('PT Dashboard Demo')
+            ->assertSee(Carbon::now()->locale('id')->translatedFormat('l, d F Y'))
+            ->assertSee(Carbon::now()->locale('id')->translatedFormat('F Y'))
+            ->assertSee('Rp105.000.000')
+            ->assertSee('USD 250.000')
+            ->assertDontSee('105000000.00');
+    }
+
+    public function test_stats_widget_quick_actions_follow_permissions(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $actor] = $this->companyWithBranch('DQA');
+        $actor->givePermissionTo(['reports.dashboard.view']);
+        $this->actingAs($actor);
+
+        Livewire::test(DashboardStatsWidget::class)
+            ->assertDontSee('Tambah Proyek')
+            ->assertDontSee('Laporan Harian')
+            ->assertDontSee('Invoice');
+
+        $maker = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);
+        $maker->givePermissionTo([
+            'reports.dashboard.view', 'contract.projects.create',
+            'field.daily-reports.create', 'finance.invoices.create',
+        ]);
+        $this->actingAs($maker);
+
+        Livewire::test(DashboardStatsWidget::class)
+            ->assertSee('Tambah Proyek')
+            ->assertSee('Laporan Harian')
+            ->assertSee('Invoice')
+            ->assertSee('admin/projects/create')
+            ->assertSee('admin/daily-reports/create')
+            ->assertSee('admin/invoices/create');
+    }
+
+    public function test_attention_widget_renders_bar_badges_and_remaining_days(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $actor] = $this->companyWithBranch('DAW');
+        $worst = $this->makeProject($company, $branch, 'PRJ-DAW', endDate: Carbon::now()->addDay()->toDateString());
+        $revision = $this->scheduleProject($worst, $actor, '50.000000', '32.0000');
+        $invoice = $this->makeInvoice($worst, Invoice::STATUS_PAID, '2000000.00', 'INV-DAW', '2026-04-10');
+        $this->pendingApproval($company, $branch, Invoice::class, (int) $invoice->id, $actor);
+        $this->pendingApproval($company, $branch, RabRevision::class, (int) $revision->id, $actor);
+        $actor->givePermissionTo(['reports.dashboard.view']);
+        $this->actingAs($actor);
+
+        Livewire::test(AttentionProjectsWidget::class)
+            ->assertSee('Tertinggal 18%')
+            ->assertSee('32%')
+            ->assertSee('50%')
+            ->assertSee('Hemat Rp10.000.000')
+            ->assertSee('2 approval pending')
+            ->assertDontSee('0 approval pending')
+            ->assertSee('INV-DAW')
+            ->assertSee('10/04/2026')
+            ->assertSee('sisa 1 hari')
+            ->assertDontSee('-18.0000');
+    }
+
+    public function test_attention_widget_renders_over_budget_and_overdue_labels(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $actor] = $this->companyWithBranch('DAO');
+        $overdue = $this->makeProject($company, $branch, 'PRJ-DAO', endDate: Carbon::now()->subDay()->toDateString());
+        $revision = $this->scheduleProject($overdue, $actor, '50.000000', '48.0000');
+        $item = RabItem::query()->where('rab_revision_id', $revision->id)->firstOrFail();
+        $this->makeCash($overdue, $actor, [
+            'direction' => FinancialTransaction::DIRECTION_OUT,
+            'category' => FinancialTransaction::CATEGORY_DIRECT_COST,
+            'rab_item_id' => $item->id,
+            'amount' => '20000000.00', 'amount_project_currency' => '20000000.00',
+            'transaction_date' => '2026-04-15',
+        ]);
+        $actor->givePermissionTo(['reports.dashboard.view']);
+        $this->actingAs($actor);
+
+        Livewire::test(AttentionProjectsWidget::class)
+            ->assertSee('Over-budget Rp10.000.000')
+            ->assertSee('Lewat 1 hari');
+    }
+
+    public function test_attention_widget_without_baseline_shows_no_bar_and_no_end_date_text(): void
+    {
+        $this->seed(RolesPermissionsSeeder::class);
+        [$company, $branch, $actor] = $this->companyWithBranch('DAB');
+        $this->makeProject($company, $branch, 'PRJ-DAB');
+        $actor->givePermissionTo(['reports.dashboard.view']);
+        $this->actingAs($actor);
+
+        Livewire::test(AttentionProjectsWidget::class)
+            ->assertSee('Belum ada baseline RAB Approved')
+            ->assertDontSee('Aktual')
+            ->assertDontSee('Berakhir');
+    }
+
     /**
      * Proyek Active dengan komponen StockMovement EUR tanpa rate
      * EUR->IDR: SCurveService/BudgetActualService melempar
@@ -424,7 +546,7 @@ class DashboardTest extends TestCase
         return [$company, $branch, $actor];
     }
 
-    private function makeProject(Company $company, ?Branch $branch, string $code, string $currency = 'IDR', string $status = Project::STATUS_ACTIVE): Project
+    private function makeProject(Company $company, ?Branch $branch, string $code, string $currency = 'IDR', string $status = Project::STATUS_ACTIVE, ?string $endDate = null): Project
     {
         return Project::factory()->create([
             'company_id' => $company->id,
@@ -433,6 +555,7 @@ class DashboardTest extends TestCase
             'name' => 'Proyek '.$code,
             'currency_code' => $currency,
             'status' => $status,
+            'end_date' => $endDate,
         ]);
     }
 

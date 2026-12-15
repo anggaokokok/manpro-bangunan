@@ -83,7 +83,7 @@ class DashboardService
      * (schedule_variance_percent null) paling akhir, lalu kode
      * proyek naik.
      *
-     * @return list<array{project_id: int, project_code: string, project_name: string, currency_code: string, schedule_variance_percent: ?string, cost_variance_amount: string, actual_cumulative_percent: string, last_invoice_number: ?string, last_invoice_date: ?string, pending_approval_count: int}>
+     * @return list<array{project_id: int, project_code: string, project_name: string, currency_code: string, schedule_variance_percent: ?string, cost_variance_amount: string, actual_cumulative_percent: string, last_invoice_number: ?string, last_invoice_date: ?string, pending_approval_count: int, end_date: ?string}>
      *
      * @throws DomainException EXCHANGE_RATE_NOT_FOUND dari SCurveService komponen (fail-closed, ruling P5)
      */
@@ -112,6 +112,7 @@ class DashboardService
                 'last_invoice_number' => $lastInvoice['number'] ?? null,
                 'last_invoice_date' => $lastInvoice['date'] ?? null,
                 'pending_approval_count' => $pendingByProject[(int) $project->id] ?? 0,
+                'end_date' => $project->end_date?->format('Y-m-d'),
             ];
         }
 
