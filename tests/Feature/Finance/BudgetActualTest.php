@@ -351,8 +351,11 @@ class BudgetActualTest extends TestCase
         // Memilih proyek menampilkan tabel budget vs actual item.
         Livewire::test(BudgetActualPage::class)
             ->fillForm(['project_id' => $project->id])
-            ->assertSee('20000000.00')
-            ->assertSee('16000000.00');
+            ->assertSee('Rp20.000.000')
+            ->assertSee('Hemat Rp16.000.000')
+            ->assertSee('20%')
+            ->assertDontSee('20000000.00')
+            ->assertDontSee('16000000.00');
 
         // Proyek dengan komponen EUR tanpa kurs: halaman
         // menampilkan pesan EXCHANGE_RATE_NOT_FOUND, bukan 500

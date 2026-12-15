@@ -253,7 +253,11 @@ class BudgetActualPage extends Page
             }
         }
 
-        return ['budgetActual' => $result, 'budgetActualError' => $error];
+        return [
+            'budgetActual' => $result,
+            'budgetActualError' => $error,
+            'projectLabel' => $result !== null ? ($this->projectOptions()[(int) $projectId] ?? null) : null,
+        ];
     }
 
     private function selectedProjectId(): ?int

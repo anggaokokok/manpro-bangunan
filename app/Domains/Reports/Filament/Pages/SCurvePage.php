@@ -5,6 +5,7 @@ namespace App\Domains\Reports\Filament\Pages;
 use App\Domains\Contract\Models\Project;
 use App\Domains\Master\Models\User;
 use App\Domains\Reports\Exports\CurveExport;
+use App\Domains\Reports\Filament\Widgets\Support\DashboardFormat;
 use App\Domains\Reports\Services\ReportExportService;
 use App\Domains\Reports\Services\SCurveService;
 use BackedEnum;
@@ -255,7 +256,12 @@ class SCurvePage extends Page
             }
         }
 
-        return ['sCurve' => $result, 'sCurveError' => $error, 'curveRows' => $rows];
+        return [
+            'sCurve' => $result,
+            'sCurveError' => $error,
+            'curveRows' => $rows,
+            'projectLabel' => $result !== null ? ($this->projectOptions()[(int) $projectId] ?? null) : null,
+        ];
     }
 
     /**
@@ -264,7 +270,7 @@ class SCurvePage extends Page
      * sama (aktual - rencana, bcmath skala 4).
      *
      * @param  array<string, mixed>  $result
-     * @return list<array{curve_date: string, planned_cumulative_percent: string|null, actual_cumulative_percent: string|null, difference_percent: string|null}>
+     * @return list<array{curve_date: string, planned_cumulative_percent: string|null, actual_cumulative_percent: string|null, difference_percent: string|null, date_label: string, planned_width: ?string, actual_width: ?string, difference_label: ?string, difference_badge_color: ?string, difference_badge_label: ?string}>
      */
     private function curveRows(array $result): array
     {
@@ -286,17 +292,42 @@ class SCurvePage extends Page
             $planned = $plannedByDate[$date] ?? null;
             $actual = $actualByDate[$date] ?? null;
 
+            $difference = $planned !== null && $actual !== null
+                ? bcsub($actual, $planned, 4)
+                : null;
+            [$badgeColor, $badgeLabel] = $this->differenceBadge($difference);
+
             $rows[] = [
                 'curve_date' => $date,
                 'planned_cumulative_percent' => $planned,
                 'actual_cumulative_percent' => $actual,
-                'difference_percent' => $planned !== null && $actual !== null
-                    ? bcsub($actual, $planned, 4)
-                    : null,
+                'difference_percent' => $difference,
+                'date_label' => DashboardFormat::dateId($date) ?? $date,
+                'planned_width' => DashboardFormat::clampPercent($planned),
+                'actual_width' => DashboardFormat::clampPercent($actual),
+                'difference_label' => $difference !== null ? DashboardFormat::signedPercent($difference) : null,
+                'difference_badge_color' => $badgeColor,
+                'difference_badge_label' => $badgeLabel,
             ];
         }
 
         return $rows;
+    }
+
+    /**
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function differenceBadge(?string $difference): array
+    {
+        if ($difference === null) {
+            return [null, null];
+        }
+
+        return match (bccomp($difference, '0', 4)) {
+            -1 => ['danger', 'Tertinggal '.DashboardFormat::percent(DashboardFormat::absolute($difference))],
+            1 => ['success', 'Lebih maju '.DashboardFormat::percent($difference)],
+            default => ['warning', 'Sesuai rencana'],
+        };
     }
 
     private function selectedProjectId(): ?int

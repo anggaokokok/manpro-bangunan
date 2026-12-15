@@ -37,7 +37,7 @@ class DashboardFormat
     public static function percent(string $percent): string
     {
         $normalized = bcadd(trim($percent), '0', 4);
-        $trimmed = rtrim(rtrim($normalized, '0'), '.');
+        $trimmed = self::trimDecimalZeros($normalized);
 
         return str_replace('.', ',', $trimmed === '' || $trimmed === '-' ? '0' : $trimmed).'%';
     }
@@ -49,6 +49,77 @@ class DashboardFormat
     public static function plannedPercent(string $actual, ?string $variance): ?string
     {
         return $variance === null ? null : bcsub($actual, $variance, 4);
+    }
+
+    /**
+     * Tanggal `Y-m-d` valid → `d/m/Y`; null → null; input yang
+     * tidak valid dikembalikan apa adanya.
+     */
+    public static function dateId(?string $ymd): ?string
+    {
+        if ($ymd === null) {
+            return null;
+        }
+
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $ymd);
+        if ($date === false || $date->format('Y-m-d') !== $ymd) {
+            return $ymd;
+        }
+
+        return $date->format('d/m/Y');
+    }
+
+    /**
+     * Persen bertanda: `+` bila positif, `-` bila negatif, tanpa
+     * tanda bila nol; pecahan nol di ujung dibuang, koma desimal.
+     */
+    public static function signedPercent(string $percent): string
+    {
+        $normalized = bcadd(trim($percent), '0', 4);
+        $comparison = bccomp($normalized, '0', 4);
+        $trimmed = self::trimDecimalZeros($normalized);
+        $core = $trimmed === '' || $trimmed === '-' ? '0' : $trimmed;
+        $sign = $comparison > 0 ? '+' : '';
+
+        return $sign.str_replace('.', ',', $core).'%';
+    }
+
+    /**
+     * Jepit persen ke rentang 0–100 untuk lebar bar (hanya
+     * untuk tampilan lebar, bukan untuk teks angka).
+     */
+    public static function clampPercent(?string $percent): ?string
+    {
+        if ($percent === null) {
+            return null;
+        }
+
+        if (bccomp($percent, '0', 4) < 0) {
+            return '0';
+        }
+
+        return bccomp($percent, '100', 4) > 0 ? '100' : bcadd($percent, '0', 4);
+    }
+
+    /**
+     * Pangsa persen amount dari base; null bila base ≤ 0.
+     */
+    public static function sharePercent(string $amount, string $base): ?string
+    {
+        return bccomp($base, '0', 4) <= 0 ? null : bcdiv(bcmul($amount, '100', 4), $base, 4);
+    }
+
+    /**
+     * Nilai absolut string: buang tanda `-` di depan bila ada.
+     */
+    public static function absolute(string $amount): string
+    {
+        return str_starts_with($amount, '-') ? substr($amount, 1) : $amount;
+    }
+
+    private static function trimDecimalZeros(string $normalized): string
+    {
+        return rtrim(rtrim($normalized, '0'), '.');
     }
 
     private static function groupInteger(string $integer): string

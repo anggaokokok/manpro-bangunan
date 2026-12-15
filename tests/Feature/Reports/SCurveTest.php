@@ -215,8 +215,11 @@ class SCurveTest extends TestCase
         // Memilih proyek menampilkan titik kurva dan ringkasan deviasi.
         Livewire::test(SCurvePage::class)
             ->fillForm(['project_id' => $project->id])
-            ->assertSee('2026-03-31')
-            ->assertSee('-18.0000');
+            ->assertSee('31/03/2026')
+            ->assertSee('Tertinggal 18%')
+            ->assertSee('-18%')
+            ->assertDontSee('2026-03-31')
+            ->assertDontSee('-18.0000');
 
         // Aktor tanpa permission ditolak akses halaman.
         $denied = User::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id]);

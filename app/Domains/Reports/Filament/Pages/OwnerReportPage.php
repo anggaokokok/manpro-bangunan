@@ -89,6 +89,8 @@ class OwnerReportPage extends Page
         return [
             Action::make('unduh_pdf')
                 ->label('Unduh PDF')
+                ->color('primary')
+                ->icon(Heroicon::OutlinedDocumentArrowDown)
                 ->visible(fn (): bool => $this->selectedProjectId() !== null)
                 ->action(function (): mixed {
                     $actor = auth()->user();

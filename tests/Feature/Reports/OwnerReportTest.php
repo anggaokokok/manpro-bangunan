@@ -288,7 +288,11 @@ class OwnerReportTest extends TestCase
         Livewire::test(OwnerReportPage::class)
             ->fillForm(['project_id' => $project->id])
             ->assertSee('INV-OR-PAGE')
-            ->assertSee('19000000.00')
+            ->assertSee('Rp19.000.000')
+            ->assertSee('05/05/2026')
+            ->assertSee('Paid')
+            ->assertDontSee('19000000.00')
+            ->assertDontSee('2026-05-05')
             ->assertActionExists('unduh_pdf')
             ->callAction('unduh_pdf')
             ->assertSee('INV-OR-PAGE');
